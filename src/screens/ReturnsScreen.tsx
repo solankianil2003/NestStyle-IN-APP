@@ -1,27 +1,35 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, QrCode, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { CheckCircle2, Droplets, QrCode, RotateCcw, XCircle } from 'lucide-react-native';
 import { apiRequest } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
-import { SwipeableRow } from '../components/SwipeableRow';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
+import { getPlatformAccent } from '../theme/colors';
 import type { ReturnHold } from '../types/api';
 import { formatINR, formatShortDate } from '../utils/format';
-import { getPlatformStyle } from '../utils/platformTheme';
 
-interface ReturnsScreenProps {
+interface Props {
   onOpenScanner: () => void;
   onOpenDailyReturn: () => void;
   focusedHoldId?: string | null;
   onClearFocus?: () => void;
-  refreshSignal: number;
 }
 
 interface ReturnHoldsSummary {
-  pendingQcQty: number;
-  washHoldQty: number;
-  activeHoldQty: number;
+  pendingQty: number;
+  washQty: number;
   restockedQty: number;
   damagedQty: number;
+  pendingCount: number;
 }
 
 export function ReturnsScreen({
@@ -29,34 +37,40 @@ export function ReturnsScreen({
   onOpenDailyReturn,
   focusedHoldId,
   onClearFocus,
-  refreshSignal,
-}: ReturnsScreenProps) {
-  const { canEditWorkspace, showToast, t } = useApp();
+}: Props) {
+  const { colors, canEditWorkspace, showToast, refreshSignal, activeWorkspaceId, t } = useApp();
+
   const [items, setItems] = useState<ReturnHold[]>([]);
   const [summary, setSummary] = useState<ReturnHoldsSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
   const [activeHold, setActiveHold] = useState<ReturnHold | null>(null);
   const [resolveQty, setResolveQty] = useState('1');
   const [resolveNote, setResolveNote] = useState('');
 
-  const loadHolds = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<{ items: ReturnHold[]; summary: ReturnHoldsSummary }>(
-        '/api/return-holds'
-      );
-      setItems(res.items || []);
-      setSummary(res.summary || null);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+  const loadHolds = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await apiRequest<{ items: ReturnHold[]; summary: ReturnHoldsSummary }>(
+          '/api/return-holds'
+        );
+        setItems(res.items || []);
+        setSummary(res.summary || null);
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     loadHolds();
-  }, [loadHolds, refreshSignal]);
+  }, [loadHolds, activeWorkspaceId, refreshSignal]);
 
   useEffect(() => {
     if (!focusedHoldId || items.length === 0) return;
@@ -85,229 +99,264 @@ export function ReturnsScreen({
           notes: resolveNote.trim() || undefined,
         },
       });
-      showToast(`Return QC updated: ${action} (${qty} pcs)`, 'success');
+      showToast(`QC updated: ${action} (${qty} pcs)`, 'success');
       setActiveHold(null);
-      await loadHolds();
+      await loadHolds(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-bold tracking-tight">{t.returnQueue}</h2>
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={onOpenScanner}
-            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-semibold flex items-center gap-1.5"
-          >
-            <QrCode className="w-4 h-4 text-indigo-500" />
-            QC Scan
-          </button>
-          {canEditWorkspace && (
-            <button
-              type="button"
-              onClick={onOpenDailyReturn}
-              className="min-h-[40px] px-3 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <RotateCcw className="w-4 h-4" />
-              {t.quickReturn}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={loadHolds}
-            aria-label={t.refresh}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Summary Strip */}
-      {summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center">
-          <div className="py-2 px-1 rounded-xl bg-amber-50/70 dark:bg-amber-950/30">
-            <p className="text-lg font-bold font-mono-num text-amber-600 dark:text-amber-400">
-              {summary.pendingQcQty}
-            </p>
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Pending QC</p>
-          </div>
-          <div className="py-2 px-1 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30">
-            <p className="text-lg font-bold font-mono-num text-indigo-600 dark:text-indigo-400">
-              {summary.washHoldQty}
-            </p>
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Needs Wash</p>
-          </div>
-          <div className="py-2 px-1 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
-            <p className="text-lg font-bold font-mono-num text-emerald-600 dark:text-emerald-400">
-              {summary.restockedQty}
-            </p>
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Restocked</p>
-          </div>
-          <div className="py-2 px-1 rounded-xl bg-rose-50/70 dark:bg-rose-950/30">
-            <p className="text-lg font-bold font-mono-num text-rose-600 dark:text-rose-400">
-              {summary.damagedQty}
-            </p>
-            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Damaged</p>
-          </div>
-        </div>
-      )}
-
-      {canEditWorkspace && items.length > 0 && (
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Swipe right to Restock Good · Swipe left for Needs Wash
-        </p>
-      )}
-
-      {items.length === 0 ? (
-        <div className="p-8 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
-          {loading ? t.loading : t.noData}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {items.map((hold) => {
-            const isResolved = hold.status === 'Restocked' || hold.status === 'Damaged';
-            const pStyle = getPlatformStyle(hold.platform);
-            return (
-              <SwipeableRow
-                key={hold._id}
-                enabled={canEditWorkspace && !isResolved}
-                leftAction={{
-                  label: t.restockGood,
-                  tone: 'emerald',
-                  onTrigger: () => handleResolve(hold, 'Restock'),
-                }}
-                rightAction={{
-                  label: t.needsWash,
-                  tone: 'amber',
-                  onTrigger: () => handleResolve(hold, 'Needs Wash'),
-                }}
-              >
-                <div className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-2.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <span
-                        className={`mt-0.5 w-8 h-8 rounded-xl ${pStyle.tileBg} flex items-center justify-center text-xs font-bold shrink-0`}
-                      >
-                        {pStyle.letter}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold truncate">{hold.productTitle}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num truncate">
-                          #{hold.orderNumber} · {hold.platform} · {hold.sku} ({hold.color}/
-                          {hold.size})
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold font-mono-num">
-                        {hold.remainingQty} / {hold.qty} pcs
-                      </p>
-                      <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                        {hold.status}
-                      </p>
-                    </div>
-                  </div>
-
-                  {hold.notes && (
-                    <p className="text-xs text-slate-600 dark:text-slate-300">{hold.notes}</p>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                    <span className="text-xs text-slate-500 font-mono-num">
-                      {formatShortDate(hold.returnDate)} · Cost {formatINR(hold.unitCost)}
-                    </span>
-
-                    {canEditWorkspace && !isResolved && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveHold(hold);
-                          setResolveQty(String(hold.remainingQty || hold.qty));
-                          setResolveNote('');
-                        }}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
-                      >
-                        {t.resolveHold}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </SwipeableRow>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Resolve QC Sheet */}
-      <BottomSheet
-        open={Boolean(activeHold)}
-        onClose={() => setActiveHold(null)}
-        title={t.resolveHold}
-        subtitle={
-          activeHold ? `${activeHold.productTitle} · #${activeHold.orderNumber}` : ''
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadHolds(true);
+            }}
+            tintColor={colors.primary}
+          />
         }
       >
-        {activeHold && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-slate-500 mb-1">
-                  Qty to Resolve (max {activeHold.remainingQty})
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max={activeHold.remainingQty}
-                  value={resolveQty}
-                  onChange={(e) => setResolveQty(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-500 mb-1">QC Note</label>
-                <input
-                  value={resolveNote}
-                  onChange={(e) => setResolveNote(e.target.value)}
-                  placeholder="Inspection remark"
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-                />
-              </div>
-            </div>
+        {/* Top Action Row */}
+        <View style={styles.actionRow}>
+          <Pressable
+            onPress={onOpenScanner}
+            style={[styles.outlineBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+          >
+            <QrCode size={15} color={colors.primary} />
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>QC Scan</Text>
+          </Pressable>
+          {canEditWorkspace && (
+            <Pressable
+              onPress={onOpenDailyReturn}
+              style={[styles.primaryBtn, { flex: 1, backgroundColor: colors.primary }]}
+            >
+              <RotateCcw size={15} color="#FFFFFF" />
+              <Text style={styles.primaryBtnText}>{t.quickReturn}</Text>
+            </Pressable>
+          )}
+        </View>
 
-            <div className="grid grid-cols-1 gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleResolve(activeHold, 'Restock', Number(resolveQty) || 1)}
-                className="min-h-[48px] px-4 rounded-xl bg-emerald-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {t.restockGood} (Adds back to sellable stock)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleResolve(activeHold, 'Needs Wash', Number(resolveQty) || 1)}
-                className="min-h-[48px] px-4 rounded-xl bg-amber-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
-              >
-                <Sparkles className="w-4 h-4" />
-                {t.needsWash} (Hold for laundry/ironing)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleResolve(activeHold, 'Damaged', Number(resolveQty) || 1)}
-                className="min-h-[48px] px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold flex items-center justify-center gap-2"
-              >
-                <XCircle className="w-4 h-4" />
-                {t.markDamaged} (Write off inventory)
-              </button>
-            </div>
-          </div>
+        {/* Summary Strip (2x2) */}
+        {summary && (
+          <View style={styles.kpiGrid}>
+            <View style={[styles.statBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.statNum, { color: colors.warning }]}>{summary.pendingQty}</Text>
+              <Text style={[styles.statLabel, { color: colors.muted }]}>Pending QC</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.statNum, { color: colors.info }]}>{summary.washQty}</Text>
+              <Text style={[styles.statLabel, { color: colors.muted }]}>Needs Wash</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.statNum, { color: colors.success }]}>{summary.restockedQty}</Text>
+              <Text style={[styles.statLabel, { color: colors.muted }]}>Restocked</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.statNum, { color: colors.danger }]}>{summary.damagedQty}</Text>
+              <Text style={[styles.statLabel, { color: colors.muted }]}>Damaged</Text>
+            </View>
+          </View>
         )}
-      </BottomSheet>
-    </div>
+
+        {loading && items.length === 0 ? (
+          <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+        ) : items.length === 0 ? (
+          <Text style={{ color: colors.muted, textAlign: 'center', marginTop: 24 }}>{t.noData}</Text>
+        ) : (
+          items.map((hold) => {
+            const accent = getPlatformAccent(hold.platform);
+            const open = hold.status === 'Pending QC' || hold.status === 'Needs Wash';
+            return (
+              <Pressable
+                key={hold._id}
+                onPress={() => {
+                  if (!canEditWorkspace) return;
+                  setActiveHold(hold);
+                  setResolveQty(String(hold.remainingQty || hold.qty || 1));
+                  setResolveNote('');
+                }}
+                style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <View style={styles.cardTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>
+                      {hold.productTitle}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                      #{hold.orderNumber} · {hold.color}/{hold.size} · {formatShortDate(hold.returnDate)}
+                    </Text>
+                  </View>
+                  <View style={[styles.platBadge, { backgroundColor: accent.bg }]}>
+                    <Text style={{ color: accent.fg, fontSize: 11, fontWeight: '700' }}>
+                      {hold.platform}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.cardMid}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                    {hold.remainingQty || hold.qty} pcs · {hold.status}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                    Cost {formatINR(hold.unitCost)}/pc
+                  </Text>
+                </View>
+
+                {canEditWorkspace && open && (
+                  <View style={styles.qcRow}>
+                    <Pressable
+                      onPress={() => handleResolve(hold, 'Restock')}
+                      style={[styles.qcBtn, { backgroundColor: colors.successSoft }]}
+                    >
+                      <CheckCircle2 size={14} color={colors.success} />
+                      <Text style={{ color: colors.success, fontSize: 11, fontWeight: '700' }}>
+                        {t.restockGood}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleResolve(hold, 'Needs Wash')}
+                      style={[styles.qcBtn, { backgroundColor: colors.infoSoft }]}
+                    >
+                      <Droplets size={14} color={colors.info} />
+                      <Text style={{ color: colors.info, fontSize: 11, fontWeight: '700' }}>
+                        {t.needsWash}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleResolve(hold, 'Damaged')}
+                      style={[styles.qcBtn, { backgroundColor: colors.dangerSoft }]}
+                    >
+                      <XCircle size={14} color={colors.danger} />
+                      <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>
+                        {t.markDamaged}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+              </Pressable>
+            );
+          })
+        )}
+      </ScrollView>
+
+      {/* Resolve Hold Modal */}
+      <NativeSheetModal
+        visible={!!activeHold}
+        onClose={() => setActiveHold(null)}
+        title={t.resolveHold}
+        subtitle={activeHold ? `${activeHold.productTitle} (#${activeHold.orderNumber})` : ''}
+      >
+        {activeHold && (
+          <View style={{ gap: 10 }}>
+            <Text style={{ color: colors.muted, fontSize: 12 }}>Quantity to Resolve</Text>
+            <TextInput
+              keyboardType="numeric"
+              value={resolveQty}
+              onChangeText={setResolveQty}
+              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <Text style={{ color: colors.muted, fontSize: 12 }}>QC Note (Optional)</Text>
+            <TextInput
+              value={resolveNote}
+              onChangeText={setResolveNote}
+              placeholder="e.g. Slight dust, steam press needed"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <Pressable
+                onPress={() => handleResolve(activeHold, 'Restock', Number(resolveQty) || 1)}
+                style={[styles.modalAction, { backgroundColor: colors.success }]}
+              >
+                <Text style={styles.primaryBtnText}>{t.restockGood}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleResolve(activeHold, 'Needs Wash', Number(resolveQty) || 1)}
+                style={[styles.modalAction, { backgroundColor: colors.info }]}
+              >
+                <Text style={styles.primaryBtnText}>{t.needsWash}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleResolve(activeHold, 'Damaged', Number(resolveQty) || 1)}
+                style={[styles.modalAction, { backgroundColor: colors.danger }]}
+              >
+                <Text style={styles.primaryBtnText}>{t.markDamaged}</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+      </NativeSheetModal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { padding: 14, paddingBottom: 30, gap: 10 },
+  actionRow: { flexDirection: 'row', gap: 8 },
+  outlineBtn: {
+    minHeight: 42,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  primaryBtn: {
+    minHeight: 42,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  statBox: {
+    width: '48.4%',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    alignItems: 'center',
+  },
+  statNum: { fontSize: 20, fontWeight: '800' },
+  statLabel: { fontSize: 11, fontWeight: '600', marginTop: 2 },
+  card: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  platBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+  cardMid: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  qcRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  qcBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  input: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 14,
+  },
+  modalAction: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

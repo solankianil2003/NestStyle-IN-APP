@@ -1,5 +1,17 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Globe, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Eye, EyeOff, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react-native';
 import { apiRequest } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { LANGUAGE_LABELS } from '../i18n/translations';
@@ -8,7 +20,9 @@ import type { AuthResponse, LanguageCode } from '../types/api';
 type AuthMode = 'login' | 'register' | 'reset';
 
 export function AuthScreen() {
-  const { applyAuthResponse, showToast, theme, toggleTheme, language, setLanguage, t } = useApp();
+  const { applyAuthResponse, showToast, theme, colors, toggleTheme, language, setLanguage, t } =
+    useApp();
+
   const [mode, setMode] = useState<AuthMode>('login');
   const [loading, setLoading] = useState(false);
   const [showPass, setShowPass] = useState(false);
@@ -29,7 +43,7 @@ export function AuthScreen() {
         method: 'POST',
         skipAuth: true,
       });
-      applyAuthResponse(res);
+      await applyAuthResponse(res);
       showToast(`Signed in to ${res.user.businessName || 'Demo Shop'}`, 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
@@ -38,8 +52,7 @@ export function AuthScreen() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
     setLoading(true);
     try {
       if (mode === 'login') {
@@ -48,7 +61,7 @@ export function AuthScreen() {
           skipAuth: true,
           body: { email: email.trim(), password },
         });
-        applyAuthResponse(res);
+        await applyAuthResponse(res);
         showToast('Welcome back to NestStyle', 'success');
       } else if (mode === 'register') {
         const res = await apiRequest<AuthResponse>('/api/auth/register', {
@@ -64,7 +77,7 @@ export function AuthScreen() {
             recoveryPin: recoveryPin.trim(),
           },
         });
-        applyAuthResponse(res);
+        await applyAuthResponse(res);
         showToast('Seller workspace created', 'success');
       } else {
         await apiRequest('/api/auth/forgot-password/reset', {
@@ -76,7 +89,7 @@ export function AuthScreen() {
             newPassword,
           },
         });
-        showToast('Password updated. You can sign in now.', 'success');
+        showToast('Password updated. Sign in now.', 'success');
         setMode('login');
         setPassword('');
       }
@@ -88,301 +101,391 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="relative min-h-screen overflow-hidden flex flex-col justify-between px-4 py-6 bg-gradient-to-br from-indigo-100 via-sky-50 to-emerald-50 dark:from-[#090D16] dark:via-[#0E172E] dark:to-[#091826] text-slate-900 dark:text-slate-100">
-      {/* Subtle ambient background color accents */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed -top-24 -left-24 w-72 h-72 rounded-full bg-indigo-400/25 dark:bg-indigo-600/20 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed top-1/3 -right-24 w-72 h-72 rounded-full bg-cyan-400/25 dark:bg-blue-500/15 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed -bottom-24 left-1/4 w-72 h-72 rounded-full bg-emerald-400/20 dark:bg-emerald-600/15 blur-3xl"
-      />
-
-      {/* Top utility row */}
-      <div className="relative z-10 w-full max-w-md mx-auto flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Globe className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-          <select
-            aria-label="Language"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-            className="min-h-[40px] px-2.5 rounded-xl border border-indigo-200/80 dark:border-slate-800 bg-white/85 dark:bg-[#111827]/90 backdrop-blur-md text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => (
-              <option key={code} value={code}>
-                {LANGUAGE_LABELS[code]}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label="Toggle theme"
-          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-indigo-200/80 dark:border-slate-800 bg-white/85 dark:bg-[#111827]/90 backdrop-blur-md hover:bg-white dark:hover:bg-slate-800 transition-colors"
+    <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
-        </button>
-      </div>
+          {/* Top Language + Theme Bar */}
+          <View style={styles.topRow}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
+              <View style={styles.langRow}>
+                {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => {
+                  const active = language === code;
+                  return (
+                    <Pressable
+                      key={code}
+                      onPress={() => setLanguage(code)}
+                      style={[
+                        styles.langChip,
+                        {
+                          backgroundColor: active ? colors.primary : colors.card,
+                          borderColor: active ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? '#FFFFFF' : colors.text,
+                          fontSize: 11,
+                          fontWeight: '600',
+                        }}
+                      >
+                        {LANGUAGE_LABELS[code]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
 
-      {/* Main Auth Card */}
-      <div className="relative z-10 w-full max-w-md mx-auto my-6 animate-screen-in">
-        <div className="mb-6 flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-cyan-500 text-white text-xl font-bold flex items-center justify-center shadow-lg shadow-indigo-600/25 shrink-0">
-            N
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {t.appTitle}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 truncate">
-              {t.appTagline} · Meesho / Flipkart / Amazon / Offline
-            </p>
-          </div>
-        </div>
+            <Pressable
+              onPress={toggleTheme}
+              style={[styles.themeBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              {theme === 'dark' ? (
+                <Sun size={18} color="#FBBF24" />
+              ) : (
+                <Moon size={18} color={colors.text} />
+              )}
+            </Pressable>
+          </View>
 
-        <div className="bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border border-indigo-100 dark:border-slate-800 rounded-3xl p-5 shadow-xl shadow-indigo-950/5 space-y-5">
-          {/* Segmented Mode Tabs */}
-          {mode !== 'reset' && (
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">
-              <button
-                type="button"
-                onClick={() => setMode('login')}
-                className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  mode === 'login'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {t.signIn}
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('register')}
-                className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  mode === 'register'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {t.createAccount}
-              </button>
-            </div>
-          )}
+          {/* Brand Header */}
+          <View style={styles.brandBlock}>
+            <View style={[styles.logoBox, { backgroundColor: colors.primary }]}>
+              <Text style={styles.logoText}>N</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.appTitle, { color: colors.text }]}>{t.appTitle}</Text>
+              <Text style={[styles.appSub, { color: colors.muted }]}>
+                {t.appTagline} · Meesho · Flipkart · Amazon
+              </Text>
+            </View>
+          </View>
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          {/* Auth Card */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {mode !== 'reset' && (
+              <View style={[styles.segmented, { backgroundColor: colors.cardAlt }]}>
+                <Pressable
+                  onPress={() => setMode('login')}
+                  style={[
+                    styles.segBtn,
+                    mode === 'login' && { backgroundColor: colors.card },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.segText,
+                      { color: mode === 'login' ? colors.text : colors.muted },
+                    ]}
+                  >
+                    {t.signIn}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setMode('register')}
+                  style={[
+                    styles.segBtn,
+                    mode === 'register' && { backgroundColor: colors.card },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.segText,
+                      { color: mode === 'register' ? colors.text : colors.muted },
+                    ]}
+                  >
+                    {t.createAccount}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
             {mode === 'register' && (
               <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t.name}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Rahul Verma"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      {t.businessName}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={businessName}
-                      onChange={(e) => setBusinessName(e.target.value)}
-                      placeholder="Verma Apparel"
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      {t.brandName}
-                    </label>
-                    <input
-                      type="text"
+                <Text style={[styles.label, { color: colors.muted }]}>{t.name}</Text>
+                <TextInput
+                  value={name}
+                  onChangeText={setName}
+                  placeholder="Ramesh Kumar"
+                  placeholderTextColor={colors.muted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                  ]}
+                />
+                <Text style={[styles.label, { color: colors.muted }]}>{t.businessName}</Text>
+                <TextInput
+                  value={businessName}
+                  onChangeText={setBusinessName}
+                  placeholder="Kesar Garments Pvt Ltd"
+                  placeholderTextColor={colors.muted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                  ]}
+                />
+                <View style={styles.rowTwo}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.label, { color: colors.muted }]}>{t.brandName}</Text>
+                    <TextInput
                       value={brandName}
-                      onChange={(e) => setBrandName(e.target.value)}
-                      placeholder="UrbanFit"
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      onChangeText={setBrandName}
+                      placeholder="Kesar"
+                      placeholderTextColor={colors.muted}
+                      style={[
+                        styles.input,
+                        { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                      ]}
                     />
-                  </div>
-                </div>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.label, { color: colors.muted }]}>{t.gstNumber}</Text>
+                    <TextInput
+                      value={gstNumber}
+                      onChangeText={setGstNumber}
+                      placeholder="24ABCDE1234F1Z5"
+                      autoCapitalize="characters"
+                      placeholderTextColor={colors.muted}
+                      style={[
+                        styles.input,
+                        { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                      ]}
+                    />
+                  </View>
+                </View>
               </>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                {t.email}
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="seller@yourbrand.in"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+            <Text style={[styles.label, { color: colors.muted }]}>{t.email}</Text>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="seller@yourshop.in"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              placeholderTextColor={colors.muted}
+              style={[
+                styles.input,
+                { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+              ]}
+            />
 
             {mode !== 'reset' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t.password}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPass ? 'text' : 'password'}
-                    required
+              <>
+                <Text style={[styles.label, { color: colors.muted }]}>{t.password}</Text>
+                <View style={styles.passWrap}>
+                  <TextInput
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChangeText={setPassword}
+                    secureTextEntry={!showPass}
                     placeholder="••••••••"
-                    className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    placeholderTextColor={colors.muted}
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        marginBottom: 0,
+                        backgroundColor: colors.cardAlt,
+                        color: colors.text,
+                        borderColor: colors.border,
+                      },
+                    ]}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((p) => !p)}
-                    aria-label="Toggle password visibility"
-                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  >
-                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
+                  <Pressable onPress={() => setShowPass((s) => !s)} style={styles.eyeBtn}>
+                    {showPass ? (
+                      <EyeOff size={18} color={colors.muted} />
+                    ) : (
+                      <Eye size={18} color={colors.muted} />
+                    )}
+                  </Pressable>
+                </View>
+              </>
             )}
 
-            {mode === 'register' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t.gstNumber}
-                  </label>
-                  <input
-                    type="text"
-                    value={gstNumber}
-                    onChange={(e) => setGstNumber(e.target.value)}
-                    placeholder="24ABCDE1234F1Z5"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t.recoveryPin}
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    required
-                    value={recoveryPin}
-                    onChange={(e) => setRecoveryPin(e.target.value)}
-                    placeholder="4-6 digits"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
+            {(mode === 'register' || mode === 'reset') && (
+              <>
+                <Text style={[styles.label, { color: colors.muted }]}>{t.recoveryPin}</Text>
+                <TextInput
+                  value={recoveryPin}
+                  onChangeText={setRecoveryPin}
+                  keyboardType="numeric"
+                  placeholder="e.g. 4829"
+                  placeholderTextColor={colors.muted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                  ]}
+                />
+              </>
             )}
 
             {mode === 'reset' && (
               <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t.recoveryPin}
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    required
-                    value={recoveryPin}
-                    onChange={(e) => setRecoveryPin(e.target.value)}
-                    placeholder="Enter PIN"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t.newPassword}
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="New strong password"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
+                <Text style={[styles.label, { color: colors.muted }]}>{t.newPassword}</Text>
+                <TextInput
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                  secureTextEntry
+                  placeholder="New strong password"
+                  placeholderTextColor={colors.muted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border },
+                  ]}
+                />
               </>
             )}
 
-            <button
-              type="submit"
+            <Pressable
+              onPress={handleSubmit}
               disabled={loading}
-              className="w-full min-h-[48px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors active:scale-[0.99]"
+              style={[styles.primaryBtn, { backgroundColor: colors.primary, opacity: loading ? 0.65 : 1 }]}
             >
-              {loading
-                ? 'Please wait...'
-                : mode === 'login'
-                ? t.signIn
-                : mode === 'register'
-                ? t.createAccount
-                : t.resetPassword}
-            </button>
-          </form>
+              {loading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {mode === 'login' ? t.signIn : mode === 'register' ? t.createAccount : t.resetPassword}
+                </Text>
+              )}
+            </Pressable>
 
-          <div className="flex items-center justify-between text-xs pt-1">
-            {mode === 'login' ? (
-              <button
-                type="button"
-                onClick={() => setMode('reset')}
-                className="text-indigo-600 dark:text-indigo-400 font-medium hover:underline py-1"
-              >
-                {t.forgotPassword}
-              </button>
-            ) : mode === 'reset' ? (
-              <button
-                type="button"
-                onClick={() => setMode('login')}
-                className="text-indigo-600 dark:text-indigo-400 font-medium hover:underline py-1"
-              >
-                {t.backToLogin}
-              </button>
-            ) : (
-              <span className="text-slate-500 dark:text-slate-400">Secured JWT session</span>
-            )}
-            <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Live Sync
-            </span>
-          </div>
+            <View style={styles.footerMeta}>
+              {mode === 'login' ? (
+                <Pressable onPress={() => setMode('reset')}>
+                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>
+                    {t.forgotPassword}
+                  </Text>
+                </Pressable>
+              ) : mode === 'reset' ? (
+                <Pressable onPress={() => setMode('login')}>
+                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>
+                    {t.backToLogin}
+                  </Text>
+                </Pressable>
+              ) : (
+                <Text style={{ color: colors.muted, fontSize: 12 }}>Secure JWT Session</Text>
+              )}
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <ShieldCheck size={14} color={colors.success} />
+                <Text style={{ color: colors.muted, fontSize: 12 }}>Live Sync</Text>
+              </View>
+            </View>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={handleDemo}
+            <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+            <Pressable
+              onPress={handleDemo}
               disabled={loading}
-              className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              style={[styles.demoBtn, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
             >
-              <Sparkles className="w-4 h-4 text-indigo-500" />
-              {t.demoPreview}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <p className="text-center text-xs text-slate-500 dark:text-slate-500">
-        Connected to NestStyle Live Backend
-      </p>
-    </div>
+              <Sparkles size={16} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>
+                {t.demoPreview}
+              </Text>
+            </Pressable>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  safe: { flex: 1 },
+  scroll: { padding: 18, paddingBottom: 40, gap: 18 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  langRow: { flexDirection: 'row', gap: 6 },
+  langChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  themeBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandBlock: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 4 },
+  logoBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoText: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
+  appTitle: { fontSize: 24, fontWeight: '800' },
+  appSub: { fontSize: 12, marginTop: 2 },
+  card: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 18,
+    gap: 8,
+  },
+  segmented: {
+    flexDirection: 'row',
+    padding: 4,
+    borderRadius: 12,
+    marginBottom: 8,
+  },
+  segBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segText: { fontSize: 13, fontWeight: '700' },
+  label: { fontSize: 12, fontWeight: '600', marginTop: 4 },
+  input: {
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    fontSize: 14,
+  },
+  rowTwo: { flexDirection: 'row', gap: 10 },
+  passWrap: { flexDirection: 'row', alignItems: 'center' },
+  eyeBtn: {
+    position: 'absolute',
+    right: 12,
+    padding: 6,
+  },
+  primaryBtn: {
+    height: 48,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  footerMeta: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  divider: { height: 1, marginVertical: 8 },
+  demoBtn: {
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+});

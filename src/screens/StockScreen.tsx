@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Boxes,
-  History,
-  Minus,
-  PackagePlus,
-  Plus,
-  QrCode,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Minus, PackagePlus, Plus, QrCode, Search, Sparkles, Trash2 } from 'lucide-react-native';
 import { apiRequest } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
 import type {
   PackagingItem,
@@ -23,123 +23,105 @@ import type {
 } from '../types/api';
 import { formatINR, formatShortDate } from '../utils/format';
 
-interface StockScreenProps {
+interface Props {
   onOpenScanner: () => void;
   focusedProductId?: string | null;
   onClearFocus?: () => void;
-  openAddProductSignal: number;
-  refreshSignal: number;
 }
 
-type StockSubTab = 'garments' | 'packaging' | 'recipes' | 'movements';
+type StockSubTab = 'garments' | 'packaging' | 'kits' | 'ledger';
 
-export function StockScreen({
-  onOpenScanner,
-  focusedProductId,
-  onClearFocus,
-  openAddProductSignal,
-  refreshSignal,
-}: StockScreenProps) {
-  const { canEditWorkspace, showToast, t } = useApp();
+export function StockScreen({ onOpenScanner, focusedProductId, onClearFocus }: Props) {
+  const { colors, canEditWorkspace, showToast, refreshSignal, activeWorkspaceId, t } = useApp();
+
   const [subTab, setSubTab] = useState<StockSubTab>('garments');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [packaging, setPackaging] = useState<PackagingItem[]>([]);
   const [recipes, setRecipes] = useState<PackingRecipe[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
 
-  // Detail & Ledger sheet
+  // Detail & Lot Modals
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [ledger, setLedger] = useState<ProductLedgerEntry[]>([]);
-  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [detailLedger, setDetailLedger] = useState<ProductLedgerEntry[]>([]);
+  const [lotProduct, setLotProduct] = useState<Product | null>(null);
+  const [lotSupplier, setLotSupplier] = useState('');
+  const [lotCost, setLotCost] = useState('');
+  const [lotNote, setLotNote] = useState('');
+  const [lotQtys, setLotQtys] = useState<Record<string, string>>({});
 
-  // Add / Edit Product sheet
-  const [productModalOpen, setProductModalOpen] = useState(false);
-  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  // Add/Edit Product Modal
+  const [prodModalOpen, setProdModalOpen] = useState(false);
+  const [editingProdId, setEditingProdId] = useState<string | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pBrand, setPBrand] = useState('');
   const [pCategory, setPCategory] = useState('Kurtis');
   const [pHsn, setPHsn] = useState('6104');
   const [pGst, setPGst] = useState('5');
   const [pSupplier, setPSupplier] = useState('');
-  const [pExtraPackCost, setPExtraPackCost] = useState('7.5');
-  const [pVariantsText, setPVariantsText] = useState('BLK-M:Black:M:180:25\nBLK-L:Black:L:180:30');
+  const [pVariantsText, setPVariantsText] = useState('SKU-01:Black:M:180:20\nSKU-02:Black:L:180:20');
 
-  // Add Lot sheet
-  const [lotModalProduct, setLotModalProduct] = useState<Product | null>(null);
-  const [lotSupplier, setLotSupplier] = useState('');
-  const [lotCostPrice, setLotCostPrice] = useState('170');
-  const [lotNote, setLotNote] = useState('');
-  const [lotQuantities, setLotQuantities] = useState<Record<string, string>>({});
-
-  // Packaging modal
+  // Add/Edit Packaging Modal
   const [pkgModalOpen, setPkgModalOpen] = useState(false);
   const [editingPkgId, setEditingPkgId] = useState<string | null>(null);
   const [pkgName, setPkgName] = useState('');
-  const [pkgCategory, setPkgCategory] = useState('Platform Polybag');
-  const [pkgPlatform, setPkgPlatform] = useState('Meesho');
-  const [pkgStock, setPkgStock] = useState('200');
+  const [pkgCategory, setPkgCategory] = useState('Polybag');
+  const [pkgPlatform, setPkgPlatform] = useState('All');
+  const [pkgStock, setPkgStock] = useState('100');
   const [pkgThreshold, setPkgThreshold] = useState('50');
-  const [pkgBundleCost, setPkgBundleCost] = useState('500');
-  const [pkgBundleQty, setPkgBundleQty] = useState('200');
+  const [pkgBundleCost, setPkgBundleCost] = useState('250');
+  const [pkgBundleQty, setPkgBundleQty] = useState('100');
 
-  // Recipe modal
+  // Add/Edit Recipe Modal
   const [recipeModalOpen, setRecipeModalOpen] = useState(false);
-  const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
   const [recipeName, setRecipeName] = useState('');
   const [recipePlatform, setRecipePlatform] = useState('Meesho');
-  const [recipeSelectedItems, setRecipeSelectedItems] = useState<Record<string, string>>({});
+  const [recipeSelected, setRecipeSelected] = useState<Record<string, string>>({});
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [pRes, pkgRes, recRes, movRes] = await Promise.all([
-        apiRequest<{ products: Product[] }>('/api/products'),
-        apiRequest<{ items?: PackagingItem[]; packaging?: PackagingItem[] }>('/api/packaging'),
-        apiRequest<{ recipes: PackingRecipe[] }>('/api/packing-recipes'),
-        apiRequest<{ movements: StockMovement[] }>('/api/stock-movements'),
-      ]);
-      setProducts(pRes.products || []);
-      setPackaging(pkgRes.items || pkgRes.packaging || []);
-      setRecipes(recRes.recipes || []);
-      setMovements(movRes.movements || []);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [pRes, pkgRes, rRes, mRes] = await Promise.all([
+          apiRequest<{ products: Product[] }>('/api/products'),
+          apiRequest<{ items?: PackagingItem[]; packaging?: PackagingItem[] }>('/api/packaging'),
+          apiRequest<{ recipes: PackingRecipe[] }>('/api/packing-recipes'),
+          apiRequest<{ movements: StockMovement[] }>('/api/stock-movements'),
+        ]);
+        setProducts(pRes.products || []);
+        setPackaging(pkgRes.items || pkgRes.packaging || []);
+        setRecipes(rRes.recipes || []);
+        setMovements(mRes.movements || []);
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     loadAll();
-  }, [loadAll, refreshSignal]);
+  }, [loadAll, activeWorkspaceId, refreshSignal]);
 
-  useEffect(() => {
-    if (openAddProductSignal > 0 && canEditWorkspace) {
-      openCreateProduct();
+  const openProductDetail = useCallback(async (prod: Product) => {
+    setSelectedProduct(prod);
+    setDetailLedger([]);
+    try {
+      const res = await apiRequest<{ product: Product; ledger?: ProductLedgerEntry[] }>(
+        `/api/products/${prod._id}/ledger`
+      );
+      if (res.product) setSelectedProduct(res.product);
+      setDetailLedger(res.ledger || res.product?.ledger || []);
+    } catch {
+      // keep summary view
     }
-  }, [openAddProductSignal, canEditWorkspace]);
-
-  const openProductDetail = useCallback(
-    async (prod: Product) => {
-      setSelectedProduct(prod);
-      setLedgerLoading(true);
-      try {
-        const res = await apiRequest<{ product: Product; ledger?: ProductLedgerEntry[] }>(
-          `/api/products/${prod._id}/ledger`
-        );
-        setSelectedProduct(res.product || prod);
-        setLedger(res.ledger || res.product?.ledger || prod.ledger || []);
-      } catch {
-        setLedger(prod.ledger || []);
-      } finally {
-        setLedgerLoading(false);
-      }
-    },
-    []
-  );
+  }, []);
 
   useEffect(() => {
     if (!focusedProductId || products.length === 0) return;
@@ -159,49 +141,44 @@ export function StockScreen({
         p.title.toLowerCase().includes(q) ||
         (p.brand || '').toLowerCase().includes(q) ||
         p.variants.some(
-          (v) =>
-            v.sku.toLowerCase().includes(q) ||
-            v.color.toLowerCase().includes(q) ||
-            v.size.toLowerCase().includes(q)
+          (v) => v.sku.toLowerCase().includes(q) || v.color.toLowerCase().includes(q)
         )
     );
   }, [products, search]);
 
-  const openCreateProduct = () => {
-    setEditingProductId(null);
+  const openNewProduct = () => {
+    setEditingProdId(null);
     setPTitle('');
     setPBrand('');
     setPCategory('Kurtis');
     setPHsn('6104');
     setPGst('5');
     setPSupplier('');
-    setPExtraPackCost('7.5');
-    setPVariantsText('SKU-BLK-M:Black:M:180:25\nSKU-BLK-L:Black:L:180:30');
-    setProductModalOpen(true);
+    setPVariantsText('SKU-01:Black:M:180:20\nSKU-02:Black:L:180:20');
+    setProdModalOpen(true);
   };
 
   const openEditProduct = (prod: Product) => {
-    setEditingProductId(prod._id);
+    setEditingProdId(prod._id);
     setPTitle(prod.title);
     setPBrand(prod.brand || '');
-    setPCategory(prod.category || 'Garments');
-    setPHsn(prod.hsnCode || '6103');
+    setPCategory(prod.category || 'Kurtis');
+    setPHsn(prod.hsnCode || '6104');
     setPGst(String(prod.gstPct ?? 5));
     setPSupplier(prod.supplierName || '');
-    setPExtraPackCost(String(prod.extraTagPackingCost ?? 0));
     setPVariantsText(
       prod.variants
         .map((v) => `${v.sku}:${v.color}:${v.size}:${v.costPrice}:${v.stock}`)
         .join('\n')
     );
-    setProductModalOpen(true);
+    setSelectedProduct(null);
+    setProdModalOpen(true);
   };
 
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveProduct = async () => {
     const variants = pVariantsText
       .split('\n')
-      .map((line) => line.trim())
+      .map((l) => l.trim())
       .filter(Boolean)
       .map((line) => {
         const [sku, color = 'Default', size = 'Free', cost = '0', stock = '0'] = line.split(':');
@@ -220,54 +197,59 @@ export function StockScreen({
       return;
     }
 
+    const payload = {
+      title: pTitle.trim(),
+      brand: pBrand.trim(),
+      category: pCategory.trim(),
+      hsnCode: pHsn.trim(),
+      gstPct: Number(pGst) || 5,
+      supplierName: pSupplier.trim(),
+      variants,
+    };
+
     try {
-      const payload = {
-        title: pTitle.trim(),
-        brand: pBrand.trim(),
-        category: pCategory.trim(),
-        hsnCode: pHsn.trim(),
-        gstPct: Number(pGst) || 5,
-        supplierName: pSupplier.trim(),
-        extraTagPackingCost: Number(pExtraPackCost) || 0,
-        variants,
-      };
-      if (editingProductId) {
-        await apiRequest(`/api/products/${editingProductId}`, { method: 'PUT', body: payload });
+      if (editingProdId) {
+        await apiRequest(`/api/products/${editingProdId}`, { method: 'PUT', body: payload });
         showToast('Garment updated', 'success');
       } else {
         await apiRequest('/api/products', { method: 'POST', body: payload });
         showToast('Garment added to inventory', 'success');
       }
-      setProductModalOpen(false);
-      await loadAll();
+      setProdModalOpen(false);
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleDeleteProduct = async (id: string) => {
-    try {
-      await apiRequest(`/api/products/${id}`, { method: 'DELETE' });
-      showToast('Garment removed', 'success');
-      setSelectedProduct(null);
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
+  const handleDeleteProduct = (id: string) => {
+    Alert.alert('Delete Garment', 'Remove this garment from catalog?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest(`/api/products/${id}`, { method: 'DELETE' });
+            showToast('Garment deleted', 'success');
+            setSelectedProduct(null);
+            await loadAll(true);
+          } catch (err) {
+            showToast((err as Error).message, 'error');
+          }
+        },
+      },
+    ]);
   };
 
-  const handleAdjustVariantStock = async (
-    productId: string,
-    variantId: string,
-    delta: number
-  ) => {
+  const handleVariantDelta = async (productId: string, variantId: string, delta: number) => {
     try {
       await apiRequest(`/api/products/${productId}/variants/${variantId}/stock`, {
         method: 'PATCH',
-        body: { delta, reason: delta > 0 ? 'Quick mobile restock' : 'Quick mobile adjustment' },
+        body: { delta, reason: delta > 0 ? 'Mobile restock' : 'Mobile adjustment' },
       });
       showToast(`Stock ${delta > 0 ? '+' : ''}${delta} updated`, 'success');
-      await loadAll();
+      await loadAll(true);
       if (selectedProduct?._id === productId) {
         openProductDetail(selectedProduct);
       }
@@ -276,56 +258,55 @@ export function StockScreen({
     }
   };
 
-  const handleAddLot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!lotModalProduct) return;
-    const variantLots = lotModalProduct.variants
+  const handleAddLot = async () => {
+    if (!lotProduct) return;
+    const variants = lotProduct.variants
       .map((v) => ({
         variantId: v._id,
         sku: v.sku,
-        qty: Number(lotQuantities[v._id] || 0),
-        costPrice: Number(lotCostPrice) || v.costPrice,
+        qty: Number(lotQtys[v._id] || 0),
+        costPrice: Number(lotCost) || v.costPrice,
       }))
       .filter((x) => x.qty > 0);
 
-    if (variantLots.length === 0) {
-      showToast('Enter quantity for at least one size/color.', 'error');
+    if (variants.length === 0) {
+      showToast('Enter quantity for at least one variant.', 'error');
       return;
     }
 
     try {
-      await apiRequest(`/api/products/${lotModalProduct._id}/lots`, {
+      await apiRequest(`/api/products/${lotProduct._id}/lots`, {
         method: 'POST',
         body: {
-          supplierName: lotSupplier.trim() || lotModalProduct.supplierName || '',
-          costPrice: Number(lotCostPrice) || 0,
+          supplierName: lotSupplier.trim() || lotProduct.supplierName || '',
+          costPrice: Number(lotCost) || 0,
           note: lotNote.trim() || 'Mobile lot inward',
-          variants: variantLots,
+          variants,
         },
       });
-      showToast('Purchase lot added to stock', 'success');
-      setLotModalProduct(null);
-      await loadAll();
+      showToast('Purchase lot added', 'success');
+      setLotProduct(null);
+      setLotQtys({});
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handlePackagingStockDelta = async (item: PackagingItem, delta: number) => {
+  const handlePackagingDelta = async (item: PackagingItem, delta: number) => {
     try {
       await apiRequest(`/api/packaging/${item._id}/stock`, {
         method: 'PATCH',
         body: { delta },
       });
       showToast('Packaging stock updated', 'success');
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleSavePackaging = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSavePackaging = async () => {
     const qty = Number(pkgBundleQty) || 1;
     const cost = Number(pkgBundleCost) || 0;
     const payload = {
@@ -342,23 +323,13 @@ export function StockScreen({
     try {
       if (editingPkgId) {
         await apiRequest(`/api/packaging/${editingPkgId}`, { method: 'PUT', body: payload });
-        showToast('Packaging item updated', 'success');
+        showToast('Packaging updated', 'success');
       } else {
         await apiRequest('/api/packaging', { method: 'POST', body: payload });
-        showToast('Packaging item created', 'success');
+        showToast('Packaging added', 'success');
       }
       setPkgModalOpen(false);
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleDeletePackaging = async (id: string) => {
-    try {
-      await apiRequest(`/api/packaging/${id}`, { method: 'DELETE' });
-      showToast('Packaging item deleted', 'success');
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -367,8 +338,8 @@ export function StockScreen({
   const handleStarterKit = async () => {
     try {
       await apiRequest('/api/packaging/starter-kit', { method: 'POST' });
-      showToast('Starter packing kit loaded', 'success');
-      await loadAll();
+      showToast('Starter kit loaded', 'success');
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -377,834 +348,822 @@ export function StockScreen({
   const handleAutoKits = async () => {
     try {
       await apiRequest('/api/packaging/auto-kits', { method: 'POST' });
-      showToast('Auto-generated platform packing kits', 'success');
-      await loadAll();
+      showToast('Auto-generated platform kits', 'success');
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleSaveRecipe = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const items = Object.entries(recipeSelectedItems)
-      .filter(([, qty]) => Number(qty) > 0)
-      .map(([packagingItem, qty]) => ({
-        packagingItem,
-        quantityPerOrder: Number(qty),
-      }));
+  const handleSaveRecipe = async () => {
+    const items = Object.entries(recipeSelected)
+      .filter(([, q]) => Number(q) > 0)
+      .map(([packagingItem, q]) => ({ packagingItem, quantityPerOrder: Number(q) }));
     if (!recipeName.trim() || items.length === 0) {
-      showToast('Enter kit name and select at least one packaging item.', 'error');
+      showToast('Enter kit name and select at least one item.', 'error');
       return;
     }
     try {
-      if (editingRecipeId) {
-        await apiRequest(`/api/packing-recipes/${editingRecipeId}`, {
-          method: 'PUT',
-          body: { name: recipeName.trim(), platform: recipePlatform, items },
-        });
-        showToast('Packing kit updated', 'success');
-      } else {
-        await apiRequest('/api/packing-recipes', {
-          method: 'POST',
-          body: { name: recipeName.trim(), platform: recipePlatform, items },
-        });
-        showToast('Packing kit saved', 'success');
-      }
+      await apiRequest('/api/packing-recipes', {
+        method: 'POST',
+        body: { name: recipeName.trim(), platform: recipePlatform, items },
+      });
+      showToast('Packing kit saved', 'success');
       setRecipeModalOpen(false);
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleDeleteRecipe = async (id: string) => {
-    try {
-      await apiRequest(`/api/packing-recipes/${id}`, { method: 'DELETE' });
-      showToast('Packing kit deleted', 'success');
-      await loadAll();
+      setRecipeName('');
+      setRecipeSelected({});
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header + SubTabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-bold tracking-tight">{t.tabStock}</h2>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenScanner}
-            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <QrCode className="w-4 h-4 text-indigo-500" />
-            Scan
-          </button>
-          <button
-            type="button"
-            onClick={loadAll}
-            aria-label={t.refresh}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Segmented Sub-navigation */}
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-900 overflow-x-auto no-scrollbar">
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      {/* Sub-tabs */}
+      <View style={[styles.subTabBar, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
         {(
           [
             ['garments', t.garments],
             ['packaging', t.packaging],
-            ['recipes', t.recipes],
-            ['movements', t.movements],
+            ['kits', t.recipes],
+            ['ledger', t.movements],
           ] as Array<[StockSubTab, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setSubTab(key)}
-            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 active:scale-95 ${
-              subTab === key
-                ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* GARMENTS TAB */}
-      {subTab === 'garments' && (
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t.searchSku}
-                className="w-full min-h-[44px] pl-10 pr-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-            {canEditWorkspace && (
-              <button
-                type="button"
-                onClick={openCreateProduct}
-                className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-sm active:scale-95 transition-all"
+        ).map(([key, label]) => {
+          const active = subTab === key;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setSubTab(key)}
+              style={[
+                styles.subTabBtn,
+                active && { borderBottomColor: colors.primary, borderBottomWidth: 2 },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? colors.primary : colors.muted,
+                  fontSize: 12,
+                  fontWeight: active ? '700' : '600',
+                }}
+                numberOfLines={1}
               >
-                <Plus className="w-4 h-4" />
-                {t.addProduct}
-              </button>
-            )}
-          </div>
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
-          {filteredProducts.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
-              {loading ? t.loading : t.noData}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {filteredProducts.map((prod) => (
-                <div
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadAll(true);
+            }}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        {subTab === 'garments' && (
+          <>
+            <View style={styles.searchRow}>
+              <View style={[styles.searchBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Search size={16} color={colors.muted} />
+                <TextInput
+                  value={search}
+                  onChangeText={setSearch}
+                  placeholder={t.searchSku}
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 1, color: colors.text, fontSize: 13 }}
+                />
+              </View>
+              <Pressable
+                onPress={onOpenScanner}
+                style={[styles.iconBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <QrCode size={18} color={colors.primary} />
+              </Pressable>
+              {canEditWorkspace && (
+                <Pressable onPress={openNewProduct} style={[styles.addBtn, { backgroundColor: colors.primary }]}>
+                  <Plus size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>Add</Text>
+                </Pressable>
+              )}
+            </View>
+
+            {loading && products.length === 0 ? (
+              <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+            ) : filteredProducts.length === 0 ? (
+              <Text style={{ color: colors.muted, textAlign: 'center', marginTop: 24 }}>
+                {t.noData}
+              </Text>
+            ) : (
+              filteredProducts.map((prod) => (
+                <Pressable
                   key={prod._id}
-                  className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-3"
+                  onPress={() => openProductDetail(prod)}
+                  style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => openProductDetail(prod)}
-                      className="flex items-start gap-2.5 text-left min-w-0 flex-1"
-                    >
-                      <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/15 to-blue-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-xs font-bold shrink-0">
-                        {prod.title.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold truncate">{prod.title}</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                          {prod.brand || 'No Brand'} · {prod.category || 'Apparel'} · HSN{' '}
-                          {prod.hsnCode || '6103'} ({prod.gstPct ?? 5}%)
-                        </p>
-                      </div>
-                    </button>
-                    <div className="text-right shrink-0">
-                      <p className="text-base font-bold font-mono-num text-indigo-600 dark:text-indigo-400">
+                  <View style={styles.cardHeader}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.cardTitle, { color: colors.text }]}>{prod.title}</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                        {prod.brand || prod.category || 'Garment'} · HSN {prod.hsnCode || '6104'} (
+                        {prod.gstPct ?? 5}%)
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
                         {prod.totalStock} pcs
-                      </p>
-                      <p className="text-[11px] text-slate-500 font-mono-num">
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
                         {formatINR(prod.totalStockValue)}
-                      </p>
-                    </div>
-                  </div>
+                      </Text>
+                    </View>
+                  </View>
 
-                  {/* Variants quick list */}
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
-                    {prod.variants.map((v) => {
-                      const isLow = v.stock <= v.lowStockThreshold;
+                  <View style={styles.chipWrap}>
+                    {prod.variants.slice(0, 4).map((v) => {
+                      const low = v.stock <= v.lowStockThreshold;
                       return (
-                        <div
+                        <View
                           key={v._id}
-                          className="py-2 flex items-center justify-between gap-2 text-xs"
+                          style={[
+                            styles.varChip,
+                            {
+                              backgroundColor: low ? colors.dangerSoft : colors.cardAlt,
+                              borderColor: low ? colors.danger : colors.border,
+                            },
+                          ]}
                         >
-                          <div className="min-w-0">
-                            <p className="font-mono-num font-semibold truncate">{v.sku}</p>
-                            <p className="text-slate-500 dark:text-slate-400">
-                              {v.color} / {v.size} · {formatINR(v.costPrice)}
-                              {isLow ? ` · ${t.lowStock}` : ''}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {canEditWorkspace && (
-                              <button
-                                type="button"
-                                onClick={() => handleAdjustVariantStock(prod._id, v._id, -1)}
-                                aria-label="Decrease stock"
-                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <Minus className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <span
-                              className={`w-10 text-center font-mono-num font-bold ${
-                                isLow ? 'text-amber-600 dark:text-amber-400' : ''
-                              }`}
-                            >
-                              {v.stock}
-                            </span>
-                            {canEditWorkspace && (
-                              <button
-                                type="button"
-                                onClick={() => handleAdjustVariantStock(prod._id, v._id, 1)}
-                                aria-label="Increase stock"
-                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                          <Text
+                            style={{
+                              color: low ? colors.danger : colors.text,
+                              fontSize: 11,
+                              fontWeight: '600',
+                            }}
+                          >
+                            {v.color}/{v.size}: {v.stock}
+                          </Text>
+                        </View>
                       );
                     })}
-                  </div>
+                  </View>
 
-                  {/* Card Footer Actions */}
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => openProductDetail(prod)}
-                      className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
-                    >
-                      <History className="w-3.5 h-3.5" />
-                      Ledger
-                    </button>
-                    {canEditWorkspace && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLotModalProduct(prod);
-                            setLotSupplier(prod.supplierName || '');
-                            setLotCostPrice(String(prod.variants[0]?.costPrice || 170));
-                            setLotQuantities({});
-                            setLotNote('');
-                          }}
-                          className="min-h-[38px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <PackagePlus className="w-3.5 h-3.5" />
+                  {canEditWorkspace && (
+                    <View style={styles.actionRow}>
+                      <Pressable
+                        onPress={() => {
+                          setLotProduct(prod);
+                          setLotSupplier(prod.supplierName || '');
+                          setLotCost(String(prod.variants[0]?.costPrice || ''));
+                          setLotNote('');
+                          setLotQtys({});
+                        }}
+                        style={[styles.miniBtn, { backgroundColor: colors.primarySoft }]}
+                      >
+                        <PackagePlus size={14} color={colors.primary} />
+                        <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
                           {t.addLot}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* PACKAGING TAB */}
-      {subTab === 'packaging' && (
-        <div className="space-y-3">
-          {canEditWorkspace && (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPkgId(null);
-                  setPkgName('');
-                  setPkgCategory('Platform Polybag');
-                  setPkgPlatform('Meesho');
-                  setPkgStock('200');
-                  setPkgThreshold('50');
-                  setPkgBundleCost('500');
-                  setPkgBundleQty('200');
-                  setPkgModalOpen(true);
-                }}
-                className="min-h-[42px] px-4 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                Add Material
-              </button>
-              <button
-                type="button"
-                onClick={handleStarterKit}
-                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4 text-indigo-500" />
-                {t.starterKit}
-              </button>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {packaging.map((item) => (
-              <div
-                key={item._id}
-                className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5"
-              >
-                <div className="min-w-0 flex-1 basis-44">
-                  <p className="text-sm font-semibold truncate">{item.name}</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {item.platform} · {item.category} · {formatINR(item.costPerUnit)}/pc
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {canEditWorkspace && (
-                    <button
-                      type="button"
-                      onClick={() => handlePackagingStockDelta(item, -25)}
-                      className="min-h-[38px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-mono-num"
-                    >
-                      -25
-                    </button>
-                  )}
-                  <span
-                    className={`min-w-[52px] text-center text-sm font-bold font-mono-num ${
-                      item.currentStock <= item.lowStockThreshold
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : ''
-                    }`}
-                  >
-                    {item.currentStock}
-                  </span>
-                  {canEditWorkspace && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handlePackagingStockDelta(item, 50)}
-                        className="min-h-[38px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-mono-num"
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => openProductDetail(prod)}
+                        style={[styles.miniBtn, { backgroundColor: colors.cardAlt }]}
                       >
-                        +50
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeletePackaging(item._id)}
-                        aria-label="Delete material"
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </>
+                        <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                          Variants & Ledger
+                        </Text>
+                      </Pressable>
+                    </View>
                   )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* PACKING RECIPES / KITS TAB */}
-      {subTab === 'recipes' && (
-        <div className="space-y-3">
-          {canEditWorkspace && (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingRecipeId(null);
-                  setRecipeName('');
-                  setRecipePlatform('Meesho');
-                  setRecipeSelectedItems({});
-                  setRecipeModalOpen(true);
-                }}
-                className="min-h-[42px] px-4 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Boxes className="w-4 h-4" />
-                Create Packing Kit
-              </button>
-              <button
-                type="button"
-                onClick={handleAutoKits}
-                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4 text-indigo-500" />
-                {t.autoKits}
-              </button>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {recipes.map((rec) => (
-              <div
-                key={rec._id}
-                className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold">{rec.name}</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {rec.platform} · {rec.items.length} items per order
-                    </p>
-                  </div>
-                  {canEditWorkspace && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteRecipe(rec._id)}
-                      aria-label="Delete kit"
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-                <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1 border-t border-slate-100 dark:border-slate-800 pt-2">
-                  {rec.items.map((it, idx) => {
-                    const label =
-                      typeof it.packagingItem === 'string'
-                        ? it.packagingItem
-                        : it.packagingItem?.name || 'Item';
-                    return (
-                      <div key={idx} className="flex justify-between">
-                        <span className="truncate">{label}</span>
-                        <span className="font-mono-num font-semibold">
-                          ×{it.quantityPerOrder}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* MOVEMENTS TAB */}
-      {subTab === 'movements' && (
-        <div className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          {movements.length === 0 ? (
-            <p className="p-8 text-center text-sm text-slate-500">{t.noData}</p>
-          ) : (
-            movements.map((mov) => (
-              <div key={mov._id} className="p-4 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold truncate">{mov.itemName}</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {mov.changeType} · {formatShortDate(mov.activityDate)}
-                    {mov.sizeBreakdown ? ` · ${mov.sizeBreakdown}` : ''}
-                  </p>
-                  {mov.note && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {mov.note}
-                    </p>
-                  )}
-                </div>
-                <div className="text-right shrink-0">
-                  <p
-                    className={`text-sm font-bold font-mono-num ${
-                      mov.delta >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {mov.delta >= 0 ? `+${mov.delta}` : mov.delta}
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-mono-num">
-                    Bal: {mov.balanceAfter}
-                  </p>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Product Detail & Ledger Sheet */}
-      <BottomSheet
-        open={Boolean(selectedProduct)}
-        onClose={() => setSelectedProduct(null)}
-        title={selectedProduct?.title || ''}
-        subtitle={
-          selectedProduct
-            ? `${selectedProduct.totalStock} pcs · Value ${formatINR(
-                selectedProduct.totalStockValue
-              )}`
-            : ''
-        }
-        footer={
-          selectedProduct && canEditWorkspace ? (
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => handleDeleteProduct(selectedProduct._id)}
-                className="min-h-[44px] px-4 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold"
-              >
-                {t.delete}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = selectedProduct;
-                  setSelectedProduct(null);
-                  openEditProduct(p);
-                }}
-                className="min-h-[44px] px-5 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
-              >
-                Edit Garment
-              </button>
-            </div>
-          ) : undefined
-        }
-      >
-        {ledgerLoading ? (
-          <p className="text-xs text-slate-500 py-8 text-center">{t.loading}</p>
-        ) : ledger.length === 0 ? (
-          <p className="text-xs text-slate-500 py-8 text-center">{t.noData}</p>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {ledger.map((entry) => (
-              <div key={entry.id} className="py-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold truncate">{entry.activity}</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {formatShortDate(entry.date)} · {entry.sizeBreakdown || entry.sublabel || ''}
-                  </p>
-                </div>
-                <div className="text-right shrink-0">
-                  <p
-                    className={`text-sm font-bold font-mono-num ${
-                      entry.stockDelta >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {entry.stockDelta >= 0 ? `+${entry.stockDelta}` : entry.stockDelta}
-                  </p>
-                  {entry.qcStatus && (
-                    <p className="text-[11px] text-slate-500">{entry.qcStatus}</p>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+                </Pressable>
+              ))
+            )}
+          </>
         )}
-      </BottomSheet>
 
-      {/* Add / Edit Garment Sheet */}
-      <BottomSheet
-        open={productModalOpen}
-        onClose={() => setProductModalOpen(false)}
-        title={editingProductId ? 'Edit Garment' : t.addProduct}
-      >
-        <form id="product-form" onSubmit={handleSaveProduct} className="space-y-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Style Title</label>
-            <input
-              required
-              value={pTitle}
-              onChange={(e) => setPTitle(e.target.value)}
-              placeholder="Cotton Anarkali Kurti Set"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Brand</label>
-              <input
-                value={pBrand}
-                onChange={(e) => setPBrand(e.target.value)}
-                placeholder="UrbanFit"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Category</label>
-              <input
-                value={pCategory}
-                onChange={(e) => setPCategory(e.target.value)}
-                placeholder="Kurtis"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-              />
-            </div>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">HSN</label>
-              <input
-                value={pHsn}
-                onChange={(e) => setPHsn(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">GST %</label>
-              <input
-                type="number"
-                value={pGst}
-                onChange={(e) => setPGst(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Tag Cost ₹</label>
-              <input
-                type="number"
-                step="0.5"
-                value={pExtraPackCost}
-                onChange={(e) => setPExtraPackCost(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Supplier</label>
-            <input
-              value={pSupplier}
-              onChange={(e) => setPSupplier(e.target.value)}
-              placeholder="Surat Apparel Mills"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">
-              Variants (SKU:Color:Size:Cost₹:Stock per line)
-            </label>
-            <textarea
-              rows={4}
-              value={pVariantsText}
-              onChange={(e) => setPVariantsText(e.target.value)}
-              className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num"
-            />
-          </div>
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-          >
-            {t.save}
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Add Purchase Lot Sheet */}
-      <BottomSheet
-        open={Boolean(lotModalProduct)}
-        onClose={() => setLotModalProduct(null)}
-        title={t.addLot}
-        subtitle={lotModalProduct?.title}
-      >
-        {lotModalProduct && (
-          <form onSubmit={handleAddLot} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Supplier</label>
-                <input
-                  value={lotSupplier}
-                  onChange={(e) => setLotSupplier(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  Unit Cost ₹
-                </label>
-                <input
-                  type="number"
-                  value={lotCostPrice}
-                  onChange={(e) => setLotCostPrice(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-slate-500">Quantity per Variant</p>
-              {lotModalProduct.variants.map((v) => (
-                <div
-                  key={v._id}
-                  className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800"
+        {subTab === 'packaging' && (
+          <>
+            {canEditWorkspace && (
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => {
+                    setEditingPkgId(null);
+                    setPkgName('');
+                    setPkgModalOpen(true);
+                  }}
+                  style={[styles.addBtn, { backgroundColor: colors.primary }]}
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-mono-num font-semibold">{v.sku}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {v.color} / {v.size} (Now: {v.stock})
-                    </p>
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="0"
-                    value={lotQuantities[v._id] || ''}
-                    onChange={(e) =>
-                      setLotQuantities((prev) => ({ ...prev, [v._id]: e.target.value }))
-                    }
-                    className="w-20 min-h-[40px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num text-right"
-                  />
-                </div>
-              ))}
-            </div>
-            <input
-              value={lotNote}
-              onChange={(e) => setLotNote(e.target.value)}
-              placeholder="Invoice or lot note (optional)"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-            <button
-              type="submit"
-              className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-            >
-              Add Lot to Stock
-            </button>
-          </form>
-        )}
-      </BottomSheet>
-
-      {/* Add Packaging Item Sheet */}
-      <BottomSheet
-        open={pkgModalOpen}
-        onClose={() => setPkgModalOpen(false)}
-        title="Add Packing Material"
-      >
-        <form onSubmit={handleSavePackaging} className="space-y-3">
-          <input
-            required
-            value={pkgName}
-            onChange={(e) => setPkgName(e.target.value)}
-            placeholder="Meesho Polybag 10x12"
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={pkgPlatform}
-              onChange={(e) => setPkgPlatform(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              <option value="All">All Platforms</option>
-              <option value="Meesho">Meesho</option>
-              <option value="Flipkart">Flipkart</option>
-              <option value="Amazon">Amazon</option>
-            </select>
-            <input
-              value={pkgCategory}
-              onChange={(e) => setPkgCategory(e.target.value)}
-              placeholder="Platform Polybag"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Current Stock</label>
-              <input
-                type="number"
-                value={pkgStock}
-                onChange={(e) => setPkgStock(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Alert Threshold</label>
-              <input
-                type="number"
-                value={pkgThreshold}
-                onChange={(e) => setPkgThreshold(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bundle Cost ₹</label>
-              <input
-                type="number"
-                value={pkgBundleCost}
-                onChange={(e) => setPkgBundleCost(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bundle Qty</label>
-              <input
-                type="number"
-                value={pkgBundleQty}
-                onChange={(e) => setPkgBundleQty(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-          >
-            {t.save}
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Packing Kit Sheet */}
-      <BottomSheet
-        open={recipeModalOpen}
-        onClose={() => setRecipeModalOpen(false)}
-        title="Create Packing Kit"
-      >
-        <form onSubmit={handleSaveRecipe} className="space-y-3">
-          <input
-            required
-            value={recipeName}
-            onChange={(e) => setRecipeName(e.target.value)}
-            placeholder="Meesho Standard Kit"
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          />
-          <select
-            value={recipePlatform}
-            onChange={(e) => setRecipePlatform(e.target.value)}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          >
-            <option value="Meesho">Meesho</option>
-            <option value="Flipkart">Flipkart</option>
-            <option value="Amazon">Amazon</option>
-            <option value="Offline">Offline</option>
-          </select>
-          <div className="space-y-2 max-h-56 overflow-y-auto">
+                  <Plus size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>Add Packing</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleStarterKit}
+                  style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
+                >
+                  <Sparkles size={14} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
+                    {t.starterKit}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
             {packaging.map((item) => (
-              <div
+              <View
                 key={item._id}
-                className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800"
+                style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
               >
-                <span className="text-xs font-medium truncate">{item.name}</span>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={recipeSelectedItems[item._id] || ''}
-                  onChange={(e) =>
-                    setRecipeSelectedItems((prev) => ({ ...prev, [item._id]: e.target.value }))
-                  }
-                  className="w-16 min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num text-right"
-                />
-              </div>
+                <View style={styles.cardHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: colors.text }]}>{item.name}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      {item.category} · {item.platform} · {formatINR(item.costPerUnit)}/pc
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      color:
+                        item.currentStock <= item.lowStockThreshold ? colors.danger : colors.text,
+                      fontWeight: '800',
+                      fontSize: 15,
+                    }}
+                  >
+                    {item.currentStock} {item.unit}
+                  </Text>
+                </View>
+                {canEditWorkspace && (
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      onPress={() => handlePackagingDelta(item, 50)}
+                      style={[styles.miniBtn, { backgroundColor: colors.successSoft }]}
+                    >
+                      <Text style={{ color: colors.success, fontSize: 11, fontWeight: '700' }}>+50</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handlePackagingDelta(item, -10)}
+                      style={[styles.miniBtn, { backgroundColor: colors.dangerSoft }]}
+                    >
+                      <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>-10</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={async () => {
+                        await apiRequest(`/api/packaging/${item._id}`, { method: 'DELETE' });
+                        loadAll(true);
+                      }}
+                      style={[styles.miniBtn, { backgroundColor: colors.cardAlt }]}
+                    >
+                      <Trash2 size={13} color={colors.danger} />
+                    </Pressable>
+                  </View>
+                )}
+              </View>
             ))}
-          </div>
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
+          </>
+        )}
+
+        {subTab === 'kits' && (
+          <>
+            {canEditWorkspace && (
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => setRecipeModalOpen(true)}
+                  style={[styles.addBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Plus size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>New Kit</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleAutoKits}
+                  style={[styles.miniBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
+                >
+                  <Sparkles size={14} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
+                    {t.autoKits}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+            {recipes.map((r) => (
+              <View
+                key={r._id}
+                style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <View style={styles.cardHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: colors.text }]}>{r.name}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      {r.platform} · {r.items.length} materials
+                    </Text>
+                  </View>
+                  {canEditWorkspace && (
+                    <Pressable
+                      onPress={async () => {
+                        await apiRequest(`/api/packing-recipes/${r._id}`, { method: 'DELETE' });
+                        loadAll(true);
+                      }}
+                    >
+                      <Trash2 size={16} color={colors.danger} />
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+
+        {subTab === 'ledger' && (
+          <>
+            {movements.map((mv) => (
+              <View
+                key={mv._id}
+                style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <View style={styles.cardHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: colors.text }]}>{mv.itemName}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      {mv.changeType} · {formatShortDate(mv.activityDate)}
+                    </Text>
+                  </View>
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text
+                      style={{
+                        color: mv.delta >= 0 ? colors.success : colors.danger,
+                        fontWeight: '800',
+                        fontSize: 14,
+                      }}
+                    >
+                      {mv.delta >= 0 ? `+${mv.delta}` : mv.delta}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      Bal: {mv.balanceAfter}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+      </ScrollView>
+
+      {/* Product Detail & Variant Stock Modal */}
+      <NativeSheetModal
+        visible={!!selectedProduct}
+        onClose={() => setSelectedProduct(null)}
+        title={selectedProduct?.title || 'Product'}
+        subtitle={`${selectedProduct?.totalStock ?? 0} pcs · ${formatINR(selectedProduct?.totalStockValue)}`}
+      >
+        {selectedProduct && (
+          <View style={{ gap: 12 }}>
+            {selectedProduct.variants.map((v) => (
+              <View
+                key={v._id}
+                style={[styles.variantRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
+                    {v.color} / {v.size}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                    {v.sku} · Cost {formatINR(v.costPrice)} · Stock {v.stock}
+                  </Text>
+                </View>
+                {canEditWorkspace && (
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    <Pressable
+                      onPress={() => handleVariantDelta(selectedProduct._id, v._id, -1)}
+                      style={[styles.deltaBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
+                    >
+                      <Minus size={14} color={colors.danger} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleVariantDelta(selectedProduct._id, v._id, 1)}
+                      style={[styles.deltaBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
+                    >
+                      <Plus size={14} color={colors.success} />
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            ))}
+
+            {canEditWorkspace && (
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => openEditProduct(selectedProduct)}
+                  style={[styles.miniBtn, { backgroundColor: colors.primarySoft, flex: 1, justifyContent: 'center' }]}
+                >
+                  <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12 }}>Edit Garment</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleDeleteProduct(selectedProduct._id)}
+                  style={[styles.miniBtn, { backgroundColor: colors.dangerSoft }]}
+                >
+                  <Trash2 size={14} color={colors.danger} />
+                </Pressable>
+              </View>
+            )}
+
+            {detailLedger.length > 0 && (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
+                  Recent Stock Ledger
+                </Text>
+                {detailLedger.slice(0, 8).map((le) => (
+                  <View
+                    key={le.id}
+                    style={[styles.ledgerRow, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
+                        {le.activity}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 10 }}>
+                        {formatShortDate(le.date)} {le.sizeBreakdown ? `· ${le.sizeBreakdown}` : ''}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: le.stockDelta >= 0 ? colors.success : colors.danger,
+                        fontWeight: '700',
+                        fontSize: 12,
+                      }}
+                    >
+                      {le.stockDelta >= 0 ? `+${le.stockDelta}` : le.stockDelta}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
+      </NativeSheetModal>
+
+      {/* Add Lot Modal */}
+      <NativeSheetModal
+        visible={!!lotProduct}
+        onClose={() => setLotProduct(null)}
+        title={t.addLot}
+        subtitle={lotProduct?.title}
+      >
+        {lotProduct && (
+          <View style={{ gap: 10 }}>
+            <TextInput
+              value={lotSupplier}
+              onChangeText={setLotSupplier}
+              placeholder="Supplier Name"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={lotCost}
+              onChangeText={setLotCost}
+              placeholder="Cost Price / Pc (₹)"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            {lotProduct.variants.map((v) => (
+              <View key={v._id} style={styles.lotRow}>
+                <Text style={{ flex: 1, color: colors.text, fontSize: 13, fontWeight: '600' }}>
+                  {v.color} / {v.size} ({v.sku})
+                </Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={lotQtys[v._id] || ''}
+                  onChangeText={(val) => setLotQtys((p) => ({ ...p, [v._id]: val }))}
+                  placeholder="Qty"
+                  placeholderTextColor={colors.muted}
+                  style={[styles.lotInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                />
+              </View>
+            ))}
+            <TextInput
+              value={lotNote}
+              onChangeText={setLotNote}
+              placeholder="Note / Bill Ref"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <Pressable
+              onPress={handleAddLot}
+              style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+            >
+              <Text style={styles.primaryBtnText}>Save Purchase Lot</Text>
+            </Pressable>
+          </View>
+        )}
+      </NativeSheetModal>
+
+      {/* Add/Edit Garment Modal */}
+      <NativeSheetModal
+        visible={prodModalOpen}
+        onClose={() => setProdModalOpen(false)}
+        title={editingProdId ? 'Edit Garment' : t.addProduct}
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={pTitle}
+            onChangeText={setPTitle}
+            placeholder="Garment Title"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.rowTwo}>
+            <TextInput
+              value={pBrand}
+              onChangeText={setPBrand}
+              placeholder="Brand"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              value={pCategory}
+              onChangeText={setPCategory}
+              placeholder="Category"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <View style={styles.rowTwo}>
+            <TextInput
+              value={pHsn}
+              onChangeText={setPHsn}
+              placeholder="HSN (e.g. 6104)"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={pGst}
+              onChangeText={setPGst}
+              placeholder="GST %"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <TextInput
+            value={pSupplier}
+            onChangeText={setPSupplier}
+            placeholder="Supplier Name"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Text style={{ color: colors.muted, fontSize: 11 }}>
+            Variants (SKU:Color:Size:Cost:Stock per line)
+          </Text>
+          <TextInput
+            multiline
+            numberOfLines={4}
+            value={pVariantsText}
+            onChangeText={setPVariantsText}
+            style={[styles.textArea, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Pressable
+            onPress={handleSaveProduct}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
           >
-            Save Kit
-          </button>
-        </form>
-      </BottomSheet>
-    </div>
+            <Text style={styles.primaryBtnText}>{t.save}</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+
+      {/* Add Packaging Modal */}
+      <NativeSheetModal
+        visible={pkgModalOpen}
+        onClose={() => setPkgModalOpen(false)}
+        title="Add Packaging Material"
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={pkgName}
+            onChangeText={setPkgName}
+            placeholder="Item Name (e.g. Meesho Polybag)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.rowTwo}>
+            <TextInput
+              value={pkgCategory}
+              onChangeText={setPkgCategory}
+              placeholder="Category"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              value={pkgPlatform}
+              onChangeText={setPkgPlatform}
+              placeholder="Platform"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <View style={styles.rowTwo}>
+            <TextInput
+              keyboardType="numeric"
+              value={pkgStock}
+              onChangeText={setPkgStock}
+              placeholder="Current Stock"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={pkgThreshold}
+              onChangeText={setPkgThreshold}
+              placeholder="Low Stock Alert"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <View style={styles.rowTwo}>
+            <TextInput
+              keyboardType="numeric"
+              value={pkgBundleCost}
+              onChangeText={setPkgBundleCost}
+              placeholder="Bundle Cost (₹)"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={pkgBundleQty}
+              onChangeText={setPkgBundleQty}
+              placeholder="Bundle Qty"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <Pressable
+            onPress={handleSavePackaging}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.primaryBtnText}>{t.save}</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+
+      {/* Add Packing Kit Modal */}
+      <NativeSheetModal
+        visible={recipeModalOpen}
+        onClose={() => setRecipeModalOpen(false)}
+        title="New Packing Kit"
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={recipeName}
+            onChangeText={setRecipeName}
+            placeholder="Kit Name (e.g. Meesho Standard Pack)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <TextInput
+            value={recipePlatform}
+            onChangeText={setRecipePlatform}
+            placeholder="Platform (Meesho / Flipkart / Amazon)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          {packaging.map((item) => (
+            <View key={item._id} style={styles.lotRow}>
+              <Text style={{ flex: 1, color: colors.text, fontSize: 12 }}>{item.name}</Text>
+              <TextInput
+                keyboardType="numeric"
+                value={recipeSelected[item._id] || ''}
+                onChangeText={(v) => setRecipeSelected((p) => ({ ...p, [item._id]: v }))}
+                placeholder="Qty/order"
+                placeholderTextColor={colors.muted}
+                style={[styles.lotInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+              />
+            </View>
+          ))}
+          <Pressable
+            onPress={handleSaveRecipe}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.primaryBtnText}>{t.save}</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  subTabBar: { flexDirection: 'row', borderBottomWidth: 1 },
+  subTabBtn: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  container: { padding: 14, paddingBottom: 30, gap: 10 },
+  searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  searchBox: {
+    flex: 1,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addBtn: {
+    height: 44,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  card: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  cardTitle: { fontSize: 15, fontWeight: '700' },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  varChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+  actionRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  miniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    borderRadius: 10,
+  },
+  variantRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  deltaBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ledgerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  input: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 14,
+  },
+  textArea: {
+    minHeight: 90,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  rowTwo: { flexDirection: 'row', gap: 8 },
+  lotRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  lotInput: {
+    width: 84,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    textAlign: 'center',
+  },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+});

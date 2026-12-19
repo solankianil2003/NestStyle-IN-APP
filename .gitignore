@@ -1,8 +1,16 @@
 node_modules/
+.expo/
+android/
+ios/
 build/
 dist/
 coverage/
 .DS_Store
 *.log
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
 .env*
 !.env.example

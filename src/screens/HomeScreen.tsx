@@ -1,30 +1,35 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowUpRight,
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  ArrowLeftRight,
   Download,
-  FileText,
+  FileSpreadsheet,
   Layers,
   PackageCheck,
   QrCode,
-  RefreshCw,
   RotateCcw,
-  Store,
   TrendingUp,
   Wallet,
-} from 'lucide-react';
-import { apiRequest, downloadAuthenticatedFile } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
-import { MetricRing } from '../components/MetricRing';
+} from 'lucide-react-native';
+import { apiRequest, downloadAndShareFile } from '../api/client';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
+import { getPlatformAccent } from '../theme/colors';
 import type { DashboardOverview, GstSummary } from '../types/api';
 import { currentMonthKey, formatINR, formatMonthLabel } from '../utils/format';
-import { getPlatformStyle } from '../utils/platformTheme';
 
-interface HomeScreenProps {
+interface Props {
   onOpenScanner: () => void;
-  onOpenDispatchStepper: () => void;
-  onOpenDailyReturn: () => void;
-  refreshSignal: number;
+  onOpenDispatch: () => void;
+  onOpenReturn: () => void;
 }
 
 const PERIODS = [
@@ -34,20 +39,16 @@ const PERIODS = [
   { key: 'all', label: 'All' },
 ] as const;
 
-export function HomeScreen({
-  onOpenScanner,
-  onOpenDispatchStepper,
-  onOpenDailyReturn,
-  refreshSignal,
-}: HomeScreenProps) {
+export function HomeScreen({ onOpenScanner, onOpenDispatch, onOpenReturn }: Props) {
   const {
+    colors,
     workspaceUser,
     canEditWorkspace,
     sharedWorkspaces,
     activeWorkspaceId,
     switchWorkspace,
-    setActiveTab,
     showToast,
+    refreshSignal,
     t,
   } = useApp();
 
@@ -56,16 +57,16 @@ export function HomeScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [gstOpen, setGstOpen] = useState(false);
+  const [gstVisible, setGstVisible] = useState(false);
+  const [gstLoading, setGstLoading] = useState(false);
   const [gstMonth, setGstMonth] = useState(currentMonthKey());
   const [gstData, setGstData] = useState<GstSummary | null>(null);
-  const [gstLoading, setGstLoading] = useState(false);
-  const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false);
+
+  const [shopVisible, setShopVisible] = useState(false);
 
   const loadOverview = useCallback(
-    async (isPull = false) => {
-      if (isPull) setRefreshing(true);
-      else setLoading(true);
+    async (silent = false) => {
+      if (!silent) setLoading(true);
       try {
         const res = await apiRequest<DashboardOverview>(
           `/api/dashboard/overview?period=${period}`
@@ -82,586 +83,584 @@ export function HomeScreen({
   );
 
   useEffect(() => {
-    loadOverview(false);
+    loadOverview();
   }, [loadOverview, activeWorkspaceId, refreshSignal]);
 
-  const loadGst = async (month: string) => {
-    setGstLoading(true);
-    try {
-      const data = await apiRequest<GstSummary>(`/api/dashboard/gst-summary?month=${month}`);
-      setGstData(data);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setGstLoading(false);
-    }
-  };
+  const loadGst = useCallback(
+    async (month: string) => {
+      setGstLoading(true);
+      try {
+        const data = await apiRequest<GstSummary>(`/api/dashboard/gst-summary?month=${month}`);
+        setGstData(data);
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setGstLoading(false);
+      }
+    },
+    [showToast]
+  );
 
   const handleOpenGst = () => {
-    setGstOpen(true);
+    setGstVisible(true);
     loadGst(gstMonth);
   };
 
-  const handleExport = async (type: string) => {
+  const handleExportCsv = async (type: 'orders' | 'products' | 'expenses' | 'settlements') => {
     try {
-      await downloadAuthenticatedFile(
-        `/api/dashboard/export/${type}`,
-        `neststyle-${type}.csv`
-      );
-      showToast(`Exported ${type} CSV`, 'success');
+      await downloadAndShareFile(`/api/dashboard/export/${type}`, `neststyle-${type}.csv`);
+      showToast(`${type.toUpperCase()} CSV ready`, 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
   const m = overview?.metrics;
-  const deliveryRate =
-    m && m.totalDispatchedUnits > 0
-      ? (m.totalDeliveredUnits / m.totalDispatchedUnits) * 100
-      : 0;
-  const maxPlatformUnits = Math.max(
-    1,
-    ...(overview?.platformPerformance || []).map((p) => p.dispatchedUnits || 0)
-  );
+  const totalDisp = m?.totalDispatchedUnits || 0;
+  const deliveryRate = totalDisp > 0 ? Math.round(((m?.totalDeliveredUnits || 0) / totalDisp) * 100) : 0;
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Vibrant Seller Command Hero Banner */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-600 via-blue-600 to-cyan-600 text-white p-4 sm:p-5 shadow-lg shadow-indigo-600/20 animate-pop-in">
-        <div
-          aria-hidden="true"
-          className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/10 blur-2xl pointer-events-none"
+    <ScrollView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      contentContainerStyle={styles.container}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true);
+            loadOverview(true);
+          }}
+          tintColor={colors.primary}
         />
-        <div
-          aria-hidden="true"
-          className="absolute -left-10 -bottom-12 w-36 h-36 rounded-full bg-cyan-300/15 blur-2xl pointer-events-none"
-        />
-
-        <div className="relative flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] sm:text-xs font-medium text-indigo-100 truncate">
-              {workspaceUser?.brandName || 'Seller Workspace'}
-              {workspaceUser?.gstNumber ? ` · GST ${workspaceUser.gstNumber}` : ''}
-              {!canEditWorkspace ? ` · ${t.readOnlyMode}` : ''}
-            </p>
-            <h2 className="text-lg sm:text-2xl font-bold tracking-tight truncate mt-0.5">
+      }
+    >
+      {/* Hero Banner */}
+      <View style={[styles.hero, { backgroundColor: colors.primary }]}>
+        <View style={styles.heroTop}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.heroBrand}>
+              {workspaceUser?.brandName || 'NESTSTYLE SELLER'}
+            </Text>
+            <Text style={styles.heroTitle} numberOfLines={1}>
               {workspaceUser?.businessName || workspaceUser?.name || 'My Shop'}
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
+            </Text>
+          </View>
+          <View style={styles.heroActions}>
             {sharedWorkspaces.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setWorkspaceSheetOpen(true)}
-                className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap active:scale-95 transition-all"
-              >
-                <Store className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t.switchShop}</span>
-              </button>
+              <Pressable onPress={() => setShopVisible(true)} style={styles.heroChip}>
+                <ArrowLeftRight size={14} color="#FFFFFF" />
+                <Text style={styles.heroChipText}>{t.switchShop}</Text>
+              </Pressable>
             )}
-            <button
-              type="button"
-              onClick={() => loadOverview(true)}
-              aria-label={t.refresh}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white active:scale-95 transition-all"
-            >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
+            <Pressable onPress={onOpenScanner} style={styles.heroChip}>
+              <QrCode size={15} color="#FFFFFF" />
+              <Text style={styles.heroChipText}>Scan</Text>
+            </Pressable>
+          </View>
+        </View>
 
-        <div className="relative mt-4 pt-3.5 border-t border-white/15 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] text-indigo-100">{t.netProfit}</p>
-            <p className="text-2xl sm:text-3xl font-bold font-mono-num tracking-tight mt-0.5 truncate">
-              {formatINR(m?.trueNetProfit)}
-            </p>
-            <p className="text-[11px] text-indigo-100/90 font-mono-num mt-0.5 truncate">
-              Sales {formatINR(m?.totalRevenue)} · Bank {formatINR(m?.totalBankReceived)}
-            </p>
-          </div>
+        <View style={styles.heroStats}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.heroStatLabel}>{t.netProfit}</Text>
+            <Text style={styles.heroBigNum}>{formatINR(m?.trueNetProfit)}</Text>
+            <Text style={styles.heroSub}>
+              {m?.totalDispatchedUnits ?? 0} dispatched · {m?.totalDeliveredUnits ?? 0} delivered ·{' '}
+              {deliveryRate}% rate
+            </Text>
+          </View>
+        </View>
+      </View>
 
-          <div className="flex items-center gap-2.5 shrink-0 bg-white/10 rounded-2xl px-3 py-2 backdrop-blur-xs">
-            <MetricRing
-              valuePct={deliveryRate}
-              size={46}
-              strokeWidth={4.5}
-              strokeColor="#6EE7B7"
-              trackColor="rgba(255,255,255,0.22)"
-            />
-            <div className="hidden sm:block">
-              <p className="text-[11px] font-semibold">Delivery Rate</p>
-              <p className="text-[10px] text-indigo-100 font-mono-num">
-                {m?.totalDeliveredUnits || 0}/{m?.totalDispatchedUnits || 0} pcs
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Period Segmented Filter + Quick Scanner */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-900 max-w-full overflow-x-auto no-scrollbar">
-          {PERIODS.map((p) => (
-            <button
+      {/* Period Filter */}
+      <View style={[styles.periodBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {PERIODS.map((p) => {
+          const active = period === p.key;
+          return (
+            <Pressable
               key={p.key}
-              type="button"
-              onClick={() => setPeriod(p.key)}
-              className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 active:scale-95 ${
-                period === p.key
-                  ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              onPress={() => setPeriod(p.key)}
+              style={[
+                styles.periodBtn,
+                active && { backgroundColor: colors.primary },
+              ]}
             >
-              {p.label}
-            </button>
-          ))}
-        </div>
+              <Text
+                style={{
+                  color: active ? '#FFFFFF' : colors.muted,
+                  fontSize: 12,
+                  fontWeight: '700',
+                }}
+              >
+                {p.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
-        <button
-          type="button"
-          onClick={onOpenScanner}
-          className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs active:scale-95 transition-transform"
-        >
-          <QrCode className="w-4 h-4 shrink-0 text-indigo-400 dark:text-indigo-600" />
-          <span className="sm:hidden">Scan SKU</span>
-          <span className="hidden sm:inline">{t.scanSku}</span>
-        </button>
-      </div>
-
-      {/* Primary KPI Grid */}
       {loading && !overview ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="h-24 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 animate-pulse"
-            />
-          ))}
-        </div>
+        <ActivityIndicator color={colors.primary} style={{ marginVertical: 24 }} />
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="p-3 sm:p-4 rounded-2xl bg-gradient-to-br from-white to-indigo-50/70 dark:from-[#111827] dark:to-indigo-950/25 border border-indigo-100 dark:border-indigo-900/50 min-w-0 transition-transform hover:-translate-y-0.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300">
-                <span className="truncate font-medium">{t.netProfit}</span>
-                <span className="w-7 h-7 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                  <TrendingUp className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p
-                className={`text-base sm:text-xl font-bold font-mono-num mt-1.5 truncate ${
-                  (m?.trueNetProfit || 0) >= 0
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-rose-600 dark:text-rose-400'
-                }`}
+          {/* 4 KPI Cards (2x2) */}
+          <View style={styles.kpiGrid}>
+            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.kpiHead}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.netProfit}</Text>
+                <TrendingUp size={15} color={colors.primary} />
+              </View>
+              <Text
+                style={[
+                  styles.kpiVal,
+                  { color: (m?.trueNetProfit || 0) >= 0 ? colors.success : colors.danger },
+                ]}
               >
                 {formatINR(m?.trueNetProfit)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              </Text>
+              <Text style={[styles.kpiSub, { color: colors.muted }]}>
                 Overheads {formatINR(m?.operatingOverheads)}
-              </p>
-            </div>
+              </Text>
+            </View>
 
-            <div className="p-3 sm:p-4 rounded-2xl bg-gradient-to-br from-white to-emerald-50/70 dark:from-[#111827] dark:to-emerald-950/25 border border-emerald-100 dark:border-emerald-900/50 min-w-0 transition-transform hover:-translate-y-0.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300">
-                <span className="truncate font-medium">{t.bankReceived}</span>
-                <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Wallet className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="text-base sm:text-xl font-bold font-mono-num mt-1.5 truncate">
+            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.kpiHead}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.bankReceived}</Text>
+                <Wallet size={15} color={colors.success} />
+              </View>
+              <Text style={[styles.kpiVal, { color: colors.text }]}>
                 {formatINR(m?.totalBankReceived)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              </Text>
+              <Text style={[styles.kpiSub, { color: colors.muted }]}>
                 Sales {formatINR(m?.totalRevenue)}
-              </p>
-            </div>
+              </Text>
+            </View>
 
-            <div className="p-3 sm:p-4 rounded-2xl bg-gradient-to-br from-white to-amber-50/70 dark:from-[#111827] dark:to-amber-950/25 border border-amber-100 dark:border-amber-900/50 min-w-0 transition-transform hover:-translate-y-0.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300">
-                <span className="truncate font-medium">{t.pendingPayout}</span>
-                <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="text-base sm:text-xl font-bold font-mono-num mt-1.5 truncate">
+            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.kpiHead}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.pendingPayout}</Text>
+                <FileSpreadsheet size={15} color={colors.warning} />
+              </View>
+              <Text style={[styles.kpiVal, { color: colors.warning }]}>
                 {formatINR(m?.pendingReceivable)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-                {m?.unsettledDeliveredCount || 0} unsettled
-              </p>
-            </div>
+              </Text>
+              <Text style={[styles.kpiSub, { color: colors.muted }]}>
+                {m?.unsettledDeliveredCount ?? 0} unsettled
+              </Text>
+            </View>
 
-            <div className="p-3 sm:p-4 rounded-2xl bg-gradient-to-br from-white to-sky-50/70 dark:from-[#111827] dark:to-sky-950/25 border border-sky-100 dark:border-sky-900/50 min-w-0 transition-transform hover:-translate-y-0.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300">
-                <span className="truncate font-medium">{t.inventoryValue}</span>
-                <span className="w-7 h-7 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                  <Layers className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <p className="text-base sm:text-xl font-bold font-mono-num mt-1.5 truncate">
+            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.kpiHead}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.inventoryValue}</Text>
+                <Layers size={15} color={colors.info} />
+              </View>
+              <Text style={[styles.kpiVal, { color: colors.text }]}>
                 {formatINR(m?.totalInventoryValue)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-                {m?.garmentStockUnits || 0} pcs + packing
-              </p>
-            </div>
-          </div>
+              </Text>
+              <Text style={[styles.kpiSub, { color: colors.muted }]}>
+                {m?.garmentStockUnits ?? 0} pcs + pack
+              </Text>
+            </View>
+          </View>
 
-          {/* Operational 4-column Strip (2x2 on narrow phones, 4-col on sm+) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center">
-            <button
-              type="button"
-              onClick={() => setActiveTab('orders')}
-              className="py-2 px-1 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/25 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/40 active:scale-95 transition-all min-w-0"
-            >
-              <p className="text-lg font-bold font-mono-num text-indigo-600 dark:text-indigo-400">
-                {m?.totalDispatchedUnits || 0}
-              </p>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
-                {t.dispatchedUnits}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('orders')}
-              className="py-2 px-1 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/40 active:scale-95 transition-all min-w-0"
-            >
-              <p className="text-lg font-bold font-mono-num text-emerald-600 dark:text-emerald-400">
-                {m?.totalDeliveredUnits || 0}
-              </p>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
-                {t.deliveredUnits}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('returns')}
-              className="py-2 px-1 rounded-xl bg-rose-50/60 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/40 active:scale-95 transition-all min-w-0"
-            >
-              <p className="text-lg font-bold font-mono-num text-rose-600 dark:text-rose-400">
-                {m?.totalReturnedUnits || 0}
-              </p>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
-                {t.returnedUnits}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('returns')}
-              className="py-2 px-1 rounded-xl bg-amber-50/60 dark:bg-amber-950/25 hover:bg-amber-100/70 dark:hover:bg-amber-950/40 active:scale-95 transition-all min-w-0"
-            >
-              <p className="text-lg font-bold font-mono-num text-amber-600 dark:text-amber-400">
-                {m?.returnQcHoldQty || 0}
-              </p>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
-                {t.returnQcHold}
-              </p>
-            </button>
-          </div>
+          {/* Operational Summary */}
+          <View style={[styles.opsStrip, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.opsCell}>
+              <Text style={[styles.opsNum, { color: colors.text }]}>{m?.totalDispatchedUnits ?? 0}</Text>
+              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.dispatchedUnits}</Text>
+            </View>
+            <View style={styles.opsCell}>
+              <Text style={[styles.opsNum, { color: colors.success }]}>{m?.totalDeliveredUnits ?? 0}</Text>
+              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.deliveredUnits}</Text>
+            </View>
+            <View style={styles.opsCell}>
+              <Text style={[styles.opsNum, { color: colors.danger }]}>{m?.totalReturnedUnits ?? 0}</Text>
+              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.returnedUnits}</Text>
+            </View>
+            <View style={styles.opsCell}>
+              <Text style={[styles.opsNum, { color: colors.warning }]}>{m?.returnQcHoldQty ?? 0}</Text>
+              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.returnQcHold}</Text>
+            </View>
+          </View>
 
-          {/* Mobile Quick Actions */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {/* Quick Actions */}
+          <View style={styles.quickRow}>
             {canEditWorkspace && (
               <>
-                <button
-                  type="button"
-                  onClick={onOpenDispatchStepper}
-                  className="min-h-[52px] px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white text-sm font-semibold flex items-center justify-between shadow-md shadow-indigo-600/20 active:scale-[0.98] transition-all"
+                <Pressable
+                  onPress={onOpenDispatch}
+                  style={[styles.quickBtn, { backgroundColor: colors.primary }]}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <PackageCheck className="w-4 h-4" />
-                    {t.quickDispatch}
-                  </span>
-                  <ArrowUpRight className="w-4 h-4 opacity-85" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenDailyReturn}
-                  className="min-h-[52px] px-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/35 dark:to-orange-950/25 border border-amber-200/80 dark:border-amber-800/60 text-amber-950 dark:text-amber-100 text-sm font-semibold flex items-center justify-between active:scale-[0.98] transition-all"
+                  <PackageCheck size={16} color="#FFFFFF" />
+                  <Text style={styles.quickBtnPrimaryText}>{t.quickDispatch}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={onOpenReturn}
+                  style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <RotateCcw size={16} color={colors.warning} />
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
                     {t.quickReturn}
-                  </span>
-                  <ArrowUpRight className="w-4 h-4 text-amber-600/70" />
-                </button>
+                  </Text>
+                </Pressable>
               </>
             )}
-            <button
-              type="button"
-              onClick={handleOpenGst}
-              className="min-h-[52px] px-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/35 dark:to-teal-950/25 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-950 dark:text-emerald-100 text-sm font-semibold flex items-center justify-between active:scale-[0.98] transition-all"
+            <Pressable
+              onPress={handleOpenGst}
+              style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
             >
-              <span className="flex items-center gap-2.5">
-                <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <FileSpreadsheet size={16} color={colors.success} />
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
                 {t.gstSummary}
-              </span>
-              <ArrowUpRight className="w-4 h-4 text-emerald-600/70" />
-            </button>
-          </div>
+              </Text>
+            </Pressable>
+          </View>
 
-          {/* Platform Scorecard & Top Products (2-col on desktop) */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <section className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold">{t.platformScorecard}</h3>
-                <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  Dispatched · Return % · Net
-                </span>
-              </div>
-              <div className="space-y-2.5">
-                {(overview?.platformPerformance || []).map((pf) => {
-                  const pStyle = getPlatformStyle(pf.platform);
-                  const barWidth = Math.max(
-                    pf.dispatchedUnits > 0 ? 12 : 0,
-                    Math.round((pf.dispatchedUnits / maxPlatformUnits) * 100)
-                  );
-                  return (
-                    <div
-                      key={pf.platform}
-                      className={`p-3 rounded-xl border ${pStyle.softSurface} space-y-2 transition-transform hover:scale-[1.005]`}
+          {/* Platform Scorecard */}
+          <View style={[styles.sectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>{t.platformScorecard}</Text>
+            {(overview?.platformPerformance || []).length === 0 ? (
+              <Text style={{ color: colors.muted, fontSize: 12 }}>{t.noData}</Text>
+            ) : (
+              overview?.platformPerformance.map((p) => {
+                const accent = getPlatformAccent(p.platform);
+                return (
+                  <View key={p.platform} style={[styles.listRow, { borderTopColor: colors.border }]}>
+                    <View style={[styles.platformTag, { backgroundColor: accent.bg }]}>
+                      <Text style={{ color: accent.fg, fontSize: 11, fontWeight: '800' }}>
+                        {p.platform.slice(0, 2).toUpperCase()}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
+                        {p.platform}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        {p.dispatchedUnits} disp · {p.returnRatePct.toFixed(1)}% ret · Bank{' '}
+                        {formatINR(p.bankReceived)}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: p.netProfit >= 0 ? colors.success : colors.danger,
+                        fontWeight: '700',
+                        fontSize: 13,
+                      }}
                     >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className={`w-8 h-8 rounded-xl ${pStyle.tileBg} flex items-center justify-center text-xs font-bold shrink-0 shadow-xs`}
-                          >
-                            {pStyle.letter}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold truncate">{pf.platform}</p>
-                            <p className="text-[11px] text-slate-600 dark:text-slate-400 font-mono-num truncate">
-                              {pf.dispatchedUnits} disp · {pf.returnRatePct.toFixed(1)}% ret · Bank{' '}
-                              {formatINR(pf.bankReceived)}
-                            </p>
-                          </div>
-                        </div>
-                        <p
-                          className={`text-sm font-bold font-mono-num shrink-0 ${
-                            pf.netProfit >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {formatINR(pf.netProfit)}
-                        </p>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${pStyle.barBg}`}
-                          style={{
-                            width: `${barWidth}%`,
-                            transition: 'width 500ms cubic-bezier(0.16, 1, 0.3, 1)',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+                      {formatINR(p.netProfit)}
+                    </Text>
+                  </View>
+                );
+              })
+            )}
+          </View>
 
-            <section className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold">{t.topProducts}</h3>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('stock')}
-                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+          {/* Top Garments */}
+          <View style={[styles.sectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>{t.topProducts}</Text>
+            {(overview?.productPerformance || []).slice(0, 5).map((prod) => (
+              <View key={prod.productId} style={[styles.listRow, { borderTopColor: colors.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+                    {prod.title}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                    {prod.dispatchedUnits} pcs · {prod.returnRatePct.toFixed(1)}% ret · Rev{' '}
+                    {formatINR(prod.totalRevenue)}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    color: prod.estimatedProfit >= 0 ? colors.success : colors.danger,
+                    fontWeight: '700',
+                    fontSize: 13,
+                  }}
                 >
-                  View Stock
-                </button>
-              </div>
-              {(overview?.productPerformance || []).length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
-                  {t.noData}
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {(overview?.productPerformance || []).slice(0, 6).map((prod, idx) => (
-                    <div
-                      key={prod.productId}
-                      className="py-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-8 h-8 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-bold font-mono-num flex items-center justify-center shrink-0">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold truncate">{prod.title}</p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num truncate">
-                            {prod.dispatchedUnits} pcs · {prod.returnRatePct.toFixed(1)}% ret · Rev{' '}
-                            {formatINR(prod.totalRevenue)}
-                          </p>
-                        </div>
-                      </div>
-                      <p
-                        className={`text-sm font-bold font-mono-num shrink-0 ${
-                          prod.estimatedProfit >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {formatINR(prod.estimatedProfit)}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
+                  {formatINR(prod.estimatedProfit)}
+                </Text>
+              </View>
+            ))}
+          </View>
         </>
       )}
 
-      {/* GST & Exports Bottom Sheet */}
-      <BottomSheet
-        open={gstOpen}
-        onClose={() => setGstOpen(false)}
+      {/* GST & Tax Summary Modal */}
+      <NativeSheetModal
+        visible={gstVisible}
+        onClose={() => setGstVisible(false)}
         title={t.gstSummary}
-        subtitle={gstData?.gstNumber ? `GSTIN: ${gstData.gstNumber}` : 'Monthly tax & CSV exports'}
+        subtitle={`GSTIN: ${gstData?.gstNumber || workspaceUser?.gstNumber || 'Not Configured'}`}
       >
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Tax Month
-            </label>
-            <input
-              type="month"
-              value={gstMonth}
-              onChange={(e) => {
-                setGstMonth(e.target.value);
-                loadGst(e.target.value);
-              }}
-              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num"
-            />
-          </div>
+        {gstData?.availableMonths && gstData.availableMonths.length > 0 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {gstData.availableMonths.map((mo) => {
+                const active = gstMonth === mo;
+                return (
+                  <Pressable
+                    key={mo}
+                    onPress={() => {
+                      setGstMonth(mo);
+                      loadGst(mo);
+                    }}
+                    style={[
+                      styles.monthChip,
+                      {
+                        backgroundColor: active ? colors.primary : colors.cardAlt,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '600' }}>
+                      {formatMonthLabel(mo)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        )}
 
-          {gstLoading ? (
-            <p className="text-xs text-slate-500 py-8 text-center">{t.loading}</p>
-          ) : gstData ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <p className="text-xs text-slate-500">Taxable Sales</p>
-                  <p className="text-base font-bold font-mono-num mt-1">
-                    {formatINR(gstData.summary.taxableSales)}
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <p className="text-xs text-slate-500">Output GST</p>
-                  <p className="text-base font-bold font-mono-num mt-1">
-                    {formatINR(gstData.summary.outputGst)}
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50">
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300">Input GST (ITC)</p>
-                  <p className="text-base font-bold font-mono-num text-emerald-600 dark:text-emerald-400 mt-1">
-                    {formatINR(gstData.summary.inputGstItc)}
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50">
-                  <p className="text-xs text-indigo-700 dark:text-indigo-300">Net GST Payable</p>
-                  <p className="text-base font-bold font-mono-num mt-1">
-                    {formatINR(gstData.summary.netGstPayable)}
-                  </p>
-                </div>
-              </div>
+        {gstLoading || !gstData ? (
+          <ActivityIndicator color={colors.primary} style={{ marginVertical: 20 }} />
+        ) : (
+          <View style={{ gap: 12 }}>
+            <View style={styles.kpiGrid}>
+              <View style={[styles.kpiCard, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>Taxable Sales</Text>
+                <Text style={[styles.kpiVal, { color: colors.text }]}>
+                  {formatINR(gstData.summary.taxableSales)}
+                </Text>
+              </View>
+              <View style={[styles.kpiCard, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>Output GST</Text>
+                <Text style={[styles.kpiVal, { color: colors.text }]}>
+                  {formatINR(gstData.summary.outputGst)}
+                </Text>
+              </View>
+              <View style={[styles.kpiCard, { backgroundColor: colors.successSoft, borderColor: colors.border }]}>
+                <Text style={[styles.kpiLabel, { color: colors.success }]}>Input GST (ITC)</Text>
+                <Text style={[styles.kpiVal, { color: colors.success }]}>
+                  {formatINR(gstData.summary.inputGstItc)}
+                </Text>
+              </View>
+              <View style={[styles.kpiCard, { backgroundColor: colors.primarySoft, borderColor: colors.border }]}>
+                <Text style={[styles.kpiLabel, { color: colors.primary }]}>Net GST Payable</Text>
+                <Text style={[styles.kpiVal, { color: colors.primary }]}>
+                  {formatINR(gstData.summary.netGstPayable)}
+                </Text>
+              </View>
+            </View>
 
-              {gstData.hsnBreakdown.length > 0 && (
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                  <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-900 text-xs font-semibold">
-                    HSN Breakdown · {formatMonthLabel(gstData.month)}
-                  </div>
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {gstData.hsnBreakdown.map((row) => (
-                      <div
-                        key={row.hsnCode}
-                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-1.5 text-xs"
-                      >
-                        <span className="font-mono-num font-medium">
-                          HSN {row.hsnCode} ({row.gstPct}%) · {row.units} pcs
-                        </span>
-                        <span className="font-mono-num text-slate-600 dark:text-slate-300">
-                          CGST {formatINR(row.cgst)} + SGST {formatINR(row.sgst)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+            {gstData.hsnBreakdown.map((h) => (
+              <View
+                key={`${h.hsnCode}-${h.gstPct}`}
+                style={[styles.hsnRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
+                  HSN {h.hsnCode} ({h.gstPct}%) · {h.units} pcs
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                  CGST {formatINR(h.cgst)} + SGST {formatINR(h.sgst)}
+                </Text>
+              </View>
+            ))}
 
-              <div>
-                <p className="text-xs font-semibold mb-2">Download CSV Reports</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['orders', 'products', 'expenses', 'settlements'] as const).map((type) => (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => handleExport(type)}
-                      className="min-h-[42px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-medium flex items-center justify-center gap-1.5 hover:border-indigo-500 capitalize whitespace-nowrap"
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span>{type} CSV</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </BottomSheet>
+            <Text style={[styles.sectionTitle, { color: colors.text, fontSize: 13 }]}>
+              Share CSV Reports
+            </Text>
+            <View style={styles.kpiGrid}>
+              {(['orders', 'products', 'expenses', 'settlements'] as const).map((csvType) => (
+                <Pressable
+                  key={csvType}
+                  onPress={() => handleExportCsv(csvType)}
+                  style={[styles.csvBtn, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                >
+                  <Download size={14} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600', textTransform: 'capitalize' }}>
+                    {csvType} CSV
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        )}
+      </NativeSheetModal>
 
-      {/* Switch Shop Bottom Sheet */}
-      <BottomSheet
-        open={workspaceSheetOpen}
-        onClose={() => setWorkspaceSheetOpen(false)}
+      {/* Switch Shop Modal */}
+      <NativeSheetModal
+        visible={shopVisible}
+        onClose={() => setShopVisible(false)}
         title={t.switchShop}
-        subtitle="Switch between your primary shop and shared partner shops"
+        subtitle="Switch between your primary shop and partner workspaces"
       >
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => {
-              switchWorkspace(null);
-              setWorkspaceSheetOpen(false);
-            }}
-            className={`w-full p-3.5 rounded-2xl border text-left transition-colors ${
-              !activeWorkspaceId
-                ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40'
-                : 'border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            <p className="text-sm font-semibold">My Primary Shop</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Owner · Full Access</p>
-          </button>
-
-          {sharedWorkspaces.map((ws) => (
-            <button
+        <Pressable
+          onPress={() => {
+            switchWorkspace(null);
+            setShopVisible(false);
+          }}
+          style={[
+            styles.shopRow,
+            {
+              backgroundColor: !activeWorkspaceId ? colors.primarySoft : colors.cardAlt,
+              borderColor: !activeWorkspaceId ? colors.primary : colors.border,
+            },
+          ]}
+        >
+          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>My Primary Shop</Text>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>Owner</Text>
+        </Pressable>
+        {sharedWorkspaces.map((ws) => {
+          const active = activeWorkspaceId === ws.ownerId;
+          return (
+            <Pressable
               key={ws.ownerId}
-              type="button"
-              onClick={() => {
+              onPress={() => {
                 switchWorkspace(ws.ownerId);
-                setWorkspaceSheetOpen(false);
+                setShopVisible(false);
               }}
-              className={`w-full p-3.5 rounded-2xl border text-left transition-colors ${
-                activeWorkspaceId === ws.ownerId
-                  ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40'
-                  : 'border-slate-200 dark:border-slate-800'
-              }`}
+              style={[
+                styles.shopRow,
+                {
+                  backgroundColor: active ? colors.primarySoft : colors.cardAlt,
+                  borderColor: active ? colors.primary : colors.border,
+                },
+              ]}
             >
-              <p className="text-sm font-semibold">
-                {ws.businessName || ws.ownerName || ws.email || ws.ownerId}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Role: {ws.role} · {ws.canEdit === false || ws.role === 'viewer' ? 'Read-Only' : 'Can Edit'}
-              </p>
-            </button>
-          ))}
-        </div>
-      </BottomSheet>
-    </div>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+                {ws.businessName || ws.ownerName || ws.email}
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 12 }}>Role: {ws.role}</Text>
+            </Pressable>
+          );
+        })}
+      </NativeSheetModal>
+    </ScrollView>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { padding: 14, paddingBottom: 30, gap: 12 },
+  hero: {
+    borderRadius: 22,
+    padding: 16,
+    gap: 14,
+  },
+  heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  heroBrand: { color: '#C7D2FE', fontSize: 10, fontWeight: '700', letterSpacing: 1 },
+  heroTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 2 },
+  heroActions: { flexDirection: 'row', gap: 6 },
+  heroChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  heroChipText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  heroStats: { flexDirection: 'row', alignItems: 'center' },
+  heroStatLabel: { color: '#E0E7FF', fontSize: 11, fontWeight: '600' },
+  heroBigNum: { color: '#FFFFFF', fontSize: 28, fontWeight: '800', marginTop: 2 },
+  heroSub: { color: '#E0E7FF', fontSize: 11, marginTop: 4 },
+  periodBar: {
+    flexDirection: 'row',
+    padding: 4,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 4,
+  },
+  periodBtn: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  kpiCard: {
+    width: '48.4%',
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 13,
+    gap: 4,
+  },
+  kpiHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  kpiLabel: { fontSize: 11, fontWeight: '600' },
+  kpiVal: { fontSize: 19, fontWeight: '800', marginTop: 2 },
+  kpiSub: { fontSize: 11 },
+  opsStrip: {
+    flexDirection: 'row',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 12,
+  },
+  opsCell: { flex: 1, alignItems: 'center', gap: 2 },
+  opsNum: { fontSize: 18, fontWeight: '800' },
+  opsLabel: { fontSize: 10, fontWeight: '600' },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    minHeight: 42,
+    borderRadius: 12,
+  },
+  quickBtnPrimaryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  sectionCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  sectionTitle: { fontSize: 15, fontWeight: '700' },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+  },
+  platformTag: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monthChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  hsnRow: {
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  csvBtn: {
+    width: '48.4%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  shopRow: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+});

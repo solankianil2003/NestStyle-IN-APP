@@ -1,240 +1,218 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useColorScheme } from 'react-native';
 import {
   apiRequest,
-  getStoredToken,
-  getStoredWorkspaceId,
-  setStoredToken,
-  setStoredWorkspaceId,
+  getStoredLanguage,
+  getStoredThemePref,
+  getToken,
+  getWorkspaceId,
+  setStoredLanguage,
+  setStoredThemePref,
+  setToken as saveToken,
+  setWorkspaceId as saveWorkspaceId,
 } from '../api/client';
 import { TRANSLATIONS, type Translations } from '../i18n/translations';
+import { DARK_COLORS, LIGHT_COLORS, type ThemeColors } from '../theme/colors';
 import type { AuthResponse, LanguageCode, SharedWorkspace, UserProfile } from '../types/api';
 
-export type TabKey = 'home' | 'stock' | 'orders' | 'returns' | 'bank' | 'more';
-
-interface ToastMessage {
-  id: number;
-  text: string;
-  type: 'success' | 'error' | 'info';
+interface ToastState {
+  message: string;
+  tone: 'info' | 'success' | 'error';
 }
 
 interface AppContextValue {
   token: string | null;
+  authLoading: boolean;
   user: UserProfile | null;
   workspaceUser: UserProfile | null;
   workspaceRole: string;
   canEditWorkspace: boolean;
   sharedWorkspaces: SharedWorkspace[];
   activeWorkspaceId: string | null;
-  authLoading: boolean;
   theme: 'light' | 'dark';
+  colors: ThemeColors;
   toggleTheme: () => void;
   language: LanguageCode;
   setLanguage: (lang: LanguageCode) => void;
   t: Translations;
-  activeTab: TabKey;
-  setActiveTab: (tab: TabKey) => void;
-  applyAuthResponse: (res: AuthResponse) => void;
+  toast: ToastState | null;
+  showToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  applyAuthResponse: (res: AuthResponse) => Promise<void>;
   refreshMe: () => Promise<void>;
   switchWorkspace: (ownerId: string | null) => Promise<void>;
-  logout: () => void;
-  showToast: (text: string, type?: 'success' | 'error' | 'info') => void;
+  logout: () => Promise<void>;
+  refreshSignal: number;
+  triggerGlobalRefresh: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const THEME_KEY = 'neststyle_theme';
-const LANG_KEY = 'neststyle_lang';
-
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [token, setToken] = useState<string | null>(() => getStoredToken());
+  const systemScheme = useColorScheme();
+  const [token, setTokenState] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [workspaceUser, setWorkspaceUser] = useState<UserProfile | null>(null);
   const [workspaceRole, setWorkspaceRole] = useState<string>('owner');
   const [canEditWorkspace, setCanEditWorkspace] = useState<boolean>(true);
   const [sharedWorkspaces, setSharedWorkspaces] = useState<SharedWorkspace[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(() =>
-    getStoredWorkspaceId()
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+
+  const [themeOverride, setThemeOverride] = useState<'light' | 'dark' | null>(null);
+  const [language, setLanguageState] = useState<LanguageCode>('en');
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const theme: 'light' | 'dark' = themeOverride ?? (systemScheme === 'dark' ? 'dark' : 'light');
+  const colors = theme === 'dark' ? DARK_COLORS : LIGHT_COLORS;
+
+  const showToast = useCallback(
+    (message: string, tone: 'info' | 'success' | 'error' = 'info') => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setToast({ message, tone });
+      toastTimerRef.current = setTimeout(() => setToast(null), 3400);
+    },
+    []
   );
-  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getStoredToken()));
-
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === 'dark' || saved === 'light') return saved;
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  });
-
-  const [language, setLanguageState] = useState<LanguageCode>(() => {
-    const saved = localStorage.getItem(LANG_KEY) as LanguageCode | null;
-    return saved && TRANSLATIONS[saved] ? saved : 'en';
-  });
-
-  const [activeTab, setActiveTab] = useState<TabKey>('home');
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    localStorage.setItem(THEME_KEY, theme);
-  }, [theme]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  }, []);
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setThemeOverride(next);
+    void setStoredThemePref(next);
+  }, [theme]);
 
   const setLanguage = useCallback((lang: LanguageCode) => {
     setLanguageState(lang);
-    localStorage.setItem(LANG_KEY, lang);
+    void setStoredLanguage(lang);
   }, []);
 
-  const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'info') => {
-    const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-2), { id, text, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3400);
+  const triggerGlobalRefresh = useCallback(() => {
+    setRefreshSignal((s) => s + 1);
   }, []);
 
-  const logout = useCallback(() => {
-    setStoredToken(null);
-    setStoredWorkspaceId(null);
-    setToken(null);
-    setUser(null);
-    setWorkspaceUser(null);
-    setWorkspaceRole('owner');
-    setCanEditWorkspace(true);
-    setSharedWorkspaces([]);
-    setActiveWorkspaceId(null);
-    setActiveTab('home');
+  const applyAuthPayload = useCallback((data: Omit<AuthResponse, 'token'>) => {
+    setUser(data.user);
+    setWorkspaceUser(data.workspaceUser || data.user);
+    setWorkspaceRole(data.workspaceRole || 'owner');
+    setCanEditWorkspace(data.canEditWorkspace ?? true);
+    setSharedWorkspaces(data.sharedWorkspaces || []);
   }, []);
 
-  const applyAuthResponse = useCallback((res: AuthResponse) => {
-    setStoredToken(res.token);
-    setToken(res.token);
-    setUser(res.user);
-    setWorkspaceUser(res.workspaceUser || res.user);
-    setWorkspaceRole(res.workspaceRole || 'owner');
-    setCanEditWorkspace(res.canEditWorkspace ?? true);
-    setSharedWorkspaces(res.sharedWorkspaces || []);
-  }, []);
+  const applyAuthResponse = useCallback(
+    async (res: AuthResponse) => {
+      await saveToken(res.token);
+      setTokenState(res.token);
+      applyAuthPayload(res);
+    },
+    [applyAuthPayload]
+  );
 
   const refreshMe = useCallback(async () => {
-    const currentToken = getStoredToken();
-    if (!currentToken) {
-      setAuthLoading(false);
-      return;
-    }
-    try {
-      const data = await apiRequest<{
-        user: UserProfile;
-        workspaceUser?: UserProfile;
-        workspaceRole?: string;
-        canEditWorkspace?: boolean;
-        sharedWorkspaces?: SharedWorkspace[];
-      }>('/api/auth/me');
-      setUser(data.user);
-      setWorkspaceUser(data.workspaceUser || data.user);
-      setWorkspaceRole(data.workspaceRole || 'owner');
-      setCanEditWorkspace(data.canEditWorkspace ?? true);
-      setSharedWorkspaces(data.sharedWorkspaces || []);
-    } catch (err) {
-      if ((err as { status?: number })?.status === 401) {
-        logout();
-      } else {
-        setStoredWorkspaceId(null);
-        setActiveWorkspaceId(null);
-      }
-    } finally {
-      setAuthLoading(false);
-    }
-  }, [logout]);
-
-  useEffect(() => {
-    refreshMe();
-  }, [refreshMe]);
+    const data = await apiRequest<Omit<AuthResponse, 'token'>>('/api/auth/me');
+    applyAuthPayload(data);
+  }, [applyAuthPayload]);
 
   const switchWorkspace = useCallback(
     async (ownerId: string | null) => {
-      setStoredWorkspaceId(ownerId);
+      await saveWorkspaceId(ownerId);
       setActiveWorkspaceId(ownerId);
-      await refreshMe();
-      showToast(ownerId ? 'Switched shop workspace' : 'Switched to your primary shop', 'success');
+      try {
+        await refreshMe();
+        triggerGlobalRefresh();
+        showToast(ownerId ? 'Switched to partner shop' : 'Switched to your primary shop', 'success');
+      } catch (err) {
+        await saveWorkspaceId(null);
+        setActiveWorkspaceId(null);
+        showToast((err as Error).message, 'error');
+      }
     },
-    [refreshMe, showToast]
+    [refreshMe, showToast, triggerGlobalRefresh]
   );
 
-  const t = useMemo(() => TRANSLATIONS[language], [language]);
+  const logout = useCallback(async () => {
+    await saveToken(null);
+    await saveWorkspaceId(null);
+    setTokenState(null);
+    setActiveWorkspaceId(null);
+    setUser(null);
+    setWorkspaceUser(null);
+    setSharedWorkspaces([]);
+  }, []);
 
-  const value = useMemo<AppContextValue>(
-    () => ({
-      token,
-      user,
-      workspaceUser,
-      workspaceRole,
-      canEditWorkspace,
-      sharedWorkspaces,
-      activeWorkspaceId,
-      authLoading,
-      theme,
-      toggleTheme,
-      language,
-      setLanguage,
-      t,
-      activeTab,
-      setActiveTab,
-      applyAuthResponse,
-      refreshMe,
-      switchWorkspace,
-      logout,
-      showToast,
-    }),
-    [
-      token,
-      user,
-      workspaceUser,
-      workspaceRole,
-      canEditWorkspace,
-      sharedWorkspaces,
-      activeWorkspaceId,
-      authLoading,
-      theme,
-      toggleTheme,
-      language,
-      setLanguage,
-      t,
-      activeTab,
-      applyAuthResponse,
-      refreshMe,
-      switchWorkspace,
-      logout,
-      showToast,
-    ]
-  );
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [storedToken, storedWs, storedTheme, storedLang] = await Promise.all([
+        getToken(),
+        getWorkspaceId(),
+        getStoredThemePref(),
+        getStoredLanguage(),
+      ]);
+      if (!active) return;
+      if (storedTheme) setThemeOverride(storedTheme);
+      if (storedLang && storedLang in TRANSLATIONS) {
+        setLanguageState(storedLang as LanguageCode);
+      }
+      setActiveWorkspaceId(storedWs);
+
+      if (!storedToken) {
+        setAuthLoading(false);
+        return;
+      }
+      setTokenState(storedToken);
+      try {
+        const data = await apiRequest<Omit<AuthResponse, 'token'>>('/api/auth/me', {
+          token: storedToken,
+          workspaceId: storedWs,
+        });
+        if (!active) return;
+        applyAuthPayload(data);
+      } catch {
+        await saveToken(null);
+        await saveWorkspaceId(null);
+        if (active) {
+          setTokenState(null);
+          setActiveWorkspaceId(null);
+        }
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [applyAuthPayload]);
 
   return (
-    <AppContext.Provider value={value}>
+    <AppContext.Provider
+      value={{
+        token,
+        authLoading,
+        user,
+        workspaceUser,
+        workspaceRole,
+        canEditWorkspace,
+        sharedWorkspaces,
+        activeWorkspaceId,
+        theme,
+        colors,
+        toggleTheme,
+        language,
+        setLanguage,
+        t: TRANSLATIONS[language],
+        toast,
+        showToast,
+        applyAuthResponse,
+        refreshMe,
+        switchWorkspace,
+        logout,
+        refreshSignal,
+        triggerGlobalRefresh,
+      }}
+    >
       {children}
-      {/* Mobile-friendly floating toast stack */}
-      <div className="no-print fixed top-4 left-1/2 -translate-x-1/2 z-[100] flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm pointer-events-none">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            role="status"
-            className={`pointer-events-auto px-4 py-3 rounded-xl text-sm font-medium shadow-lg border backdrop-blur-md transition-all ${
-              toast.type === 'error'
-                ? 'bg-rose-950/95 text-rose-50 border-rose-800'
-                : toast.type === 'success'
-                ? 'bg-emerald-950/95 text-emerald-50 border-emerald-800'
-                : 'bg-slate-900/95 text-white border-slate-700'
-            }`}
-          >
-            {toast.text}
-          </div>
-        ))}
-      </div>
     </AppContext.Provider>
   );
 }

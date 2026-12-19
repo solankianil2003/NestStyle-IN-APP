@@ -1,7 +1,13 @@
+import * as SecureStore from 'expo-secure-store';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+
 export const API_BASE_URL = 'https://neststyle.vercel.app';
 
-const TOKEN_STORAGE_KEY = 'neststyle_jwt_token';
-const WORKSPACE_STORAGE_KEY = 'neststyle_workspace_id';
+const TOKEN_KEY = 'neststyle_jwt_token';
+const WORKSPACE_KEY = 'neststyle_workspace_id';
+const THEME_KEY = 'neststyle_theme_pref';
+const LANG_KEY = 'neststyle_lang_pref';
 
 export class ApiError extends Error {
   status: number;
@@ -12,28 +18,45 @@ export class ApiError extends Error {
   }
 }
 
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_STORAGE_KEY);
+export async function getToken(): Promise<string | null> {
+  return SecureStore.getItemAsync(TOKEN_KEY).catch(() => null);
 }
 
-export function setStoredToken(token: string | null): void {
+export async function setToken(token: string | null): Promise<void> {
   if (token) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    await SecureStore.setItemAsync(TOKEN_KEY, token);
   } else {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => undefined);
   }
 }
 
-export function getStoredWorkspaceId(): string | null {
-  return localStorage.getItem(WORKSPACE_STORAGE_KEY);
+export async function getWorkspaceId(): Promise<string | null> {
+  return SecureStore.getItemAsync(WORKSPACE_KEY).catch(() => null);
 }
 
-export function setStoredWorkspaceId(workspaceId: string | null): void {
-  if (workspaceId) {
-    localStorage.setItem(WORKSPACE_STORAGE_KEY, workspaceId);
+export async function setWorkspaceId(id: string | null): Promise<void> {
+  if (id) {
+    await SecureStore.setItemAsync(WORKSPACE_KEY, id);
   } else {
-    localStorage.removeItem(WORKSPACE_STORAGE_KEY);
+    await SecureStore.deleteItemAsync(WORKSPACE_KEY).catch(() => undefined);
   }
+}
+
+export async function getStoredThemePref(): Promise<'light' | 'dark' | null> {
+  const val = await SecureStore.getItemAsync(THEME_KEY).catch(() => null);
+  return val === 'light' || val === 'dark' ? val : null;
+}
+
+export async function setStoredThemePref(theme: 'light' | 'dark'): Promise<void> {
+  await SecureStore.setItemAsync(THEME_KEY, theme).catch(() => undefined);
+}
+
+export async function getStoredLanguage(): Promise<string | null> {
+  return SecureStore.getItemAsync(LANG_KEY).catch(() => null);
+}
+
+export async function setStoredLanguage(lang: string): Promise<void> {
+  await SecureStore.setItemAsync(LANG_KEY, lang).catch(() => undefined);
 }
 
 function extractFriendlyError(data: unknown, fallbackStatus: number): string {
@@ -69,11 +92,11 @@ export async function apiRequest<T>(
   }
 
   if (!skipAuth) {
-    const activeToken = token !== undefined ? token : getStoredToken();
+    const activeToken = token !== undefined ? token : await getToken();
     if (activeToken) {
-      headers['Authorization'] = `Bearer ${activeToken}`;
+      headers.Authorization = `Bearer ${activeToken}`;
     }
-    const activeWs = workspaceId !== undefined ? workspaceId : getStoredWorkspaceId();
+    const activeWs = workspaceId !== undefined ? workspaceId : await getWorkspaceId();
     if (activeWs) {
       headers['X-Workspace-Id'] = activeWs;
     }
@@ -101,14 +124,14 @@ export async function apiRequest<T>(
   return data as T;
 }
 
-export async function downloadAuthenticatedFile(
+export async function downloadAndShareFile(
   path: string,
   fallbackFilename: string
 ): Promise<void> {
   const headers: Record<string, string> = {};
-  const token = getStoredToken();
-  const ws = getStoredWorkspaceId();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const token = await getToken();
+  const ws = await getWorkspaceId();
+  if (token) headers.Authorization = `Bearer ${token}`;
   if (ws) headers['X-Workspace-Id'] = ws;
 
   const res = await fetch(`${API_BASE_URL}${path}`, { headers });
@@ -117,17 +140,31 @@ export async function downloadAuthenticatedFile(
     throw new ApiError(extractFriendlyError(errJson, res.status), res.status);
   }
 
-  const disposition = res.headers.get('content-disposition') || '';
-  const match = disposition.match(/filename="?([^"]+)"?/i);
-  const filename = match?.[1] || fallbackFilename;
+  const content = await res.text();
+  const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+  if (!baseDir) {
+    throw new ApiError('Device storage unavailable for export.', 500);
+  }
+  const fileUri = `${baseDir}${fallbackFilename}`;
+  await FileSystem.writeAsStringAsync(fileUri, content, {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
 
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(fileUri);
+  }
+}
+
+export async function shareJsonFile(filename: string, payload: unknown): Promise<void> {
+  const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+  if (!baseDir) {
+    throw new ApiError('Device storage unavailable for backup.', 500);
+  }
+  const fileUri = `${baseDir}${filename}`;
+  await FileSystem.writeAsStringAsync(fileUri, JSON.stringify(payload, null, 2), {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(fileUri);
+  }
 }

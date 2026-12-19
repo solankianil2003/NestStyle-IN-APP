@@ -1,20 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
   AlertTriangle,
   DatabaseBackup,
-  Globe,
   KeyRound,
   LogOut,
   Moon,
-  Smartphone,
   Store,
   Sun,
   Trash2,
-  UserPlus,
   Users,
-} from 'lucide-react';
-import { apiRequest } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
+} from 'lucide-react-native';
+import { apiRequest, shareJsonFile } from '../api/client';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
 import { LANGUAGE_LABELS } from '../i18n/translations';
 import type { LanguageCode, WorkspaceSummary } from '../types/api';
@@ -30,18 +37,21 @@ export function MoreScreen() {
     refreshMe,
     logout,
     theme,
+    colors,
     toggleTheme,
     language,
     setLanguage,
     showToast,
+    triggerGlobalRefresh,
     t,
   } = useApp();
 
   const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
   const [profileOpen, setProfileOpen] = useState(false);
   const [partnersOpen, setPartnersOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
-  const [expoGuideOpen, setExpoGuideOpen] = useState(false);
 
   // Profile form
   const [name, setName] = useState(user?.name || '');
@@ -58,7 +68,7 @@ export function MoreScreen() {
   const [partnerEmail, setPartnerEmail] = useState('');
   const [partnerRole, setPartnerRole] = useState<'viewer' | 'editor' | 'manager'>('viewer');
 
-  // Backup JSON
+  // Restore JSON
   const [restoreJson, setRestoreJson] = useState('');
 
   const loadSummary = useCallback(async () => {
@@ -66,7 +76,9 @@ export function MoreScreen() {
       const res = await apiRequest<WorkspaceSummary>('/api/workspace/summary');
       setSummary(res);
     } catch {
-      // ignore if offline
+      // ignore
+    } finally {
+      setRefreshing(false);
     }
   }, []);
 
@@ -81,8 +93,7 @@ export function MoreScreen() {
     setGstNumber(user?.gstNumber || '');
   }, [user]);
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveProfile = async () => {
     try {
       await apiRequest('/api/auth/profile', {
         method: 'PUT',
@@ -128,8 +139,8 @@ export function MoreScreen() {
     }
   };
 
-  const handleInvitePartner = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleInvitePartner = async () => {
+    if (!partnerEmail.trim()) return;
     try {
       await apiRequest('/api/workspace/partners', {
         method: 'POST',
@@ -137,19 +148,6 @@ export function MoreScreen() {
       });
       showToast('Partner access granted', 'success');
       setPartnerEmail('');
-      await loadSummary();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleUpdatePartnerRole = async (id: string, role: 'viewer' | 'editor' | 'manager') => {
-    try {
-      await apiRequest(`/api/workspace/partners/${id}`, {
-        method: 'PATCH',
-        body: { role },
-      });
-      showToast('Partner role updated', 'success');
       await loadSummary();
     } catch (err) {
       showToast((err as Error).message, 'error');
@@ -183,16 +181,11 @@ export function MoreScreen() {
   const handleDownloadBackup = async () => {
     try {
       const data = await apiRequest<unknown>('/api/workspace/backup');
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `neststyle-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      showToast('Workspace backup downloaded', 'success');
+      await shareJsonFile(
+        `neststyle-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        data
+      );
+      showToast('Backup JSON ready to share/save', 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -204,465 +197,541 @@ export function MoreScreen() {
       await apiRequest('/api/workspace/restore', { method: 'POST', body: parsed });
       showToast('Workspace restored', 'success');
       setBackupOpen(false);
+      triggerGlobalRefresh();
     } catch (err) {
       showToast((err as Error).message || 'Invalid JSON backup', 'error');
     }
   };
 
-  const handleResetWorkspace = async () => {
-    try {
-      await apiRequest('/api/auth/reset-workspace', { method: 'POST' });
-      showToast('Workspace reset complete', 'success');
-      await loadSummary();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
+  const handleResetWorkspace = () => {
+    Alert.alert(
+      'Reset Workspace Data',
+      'This deletes all stock, orders, expenses, and payouts in your shop. Continue?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reset',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiRequest('/api/auth/reset-workspace', { method: 'POST' });
+              showToast('Workspace reset complete', 'success');
+              await loadSummary();
+              triggerGlobalRefresh();
+            } catch (err) {
+              showToast((err as Error).message, 'error');
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
-    <div className="space-y-4">
-      <h2 className="text-xl font-bold tracking-tight">{t.tabMore}</h2>
-
-      {/* Account Card */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-base font-bold truncate">{user?.businessName || user?.name}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+    <ScrollView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      contentContainerStyle={styles.container}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true);
+            loadSummary();
+          }}
+          tintColor={colors.primary}
+        />
+      }
+    >
+      {/* Account Summary */}
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>
+              {user?.businessName || user?.name}
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
               {user?.email} · Role: {workspaceRole}
               {!canEditWorkspace ? ` · ${t.readOnlyMode}` : ''}
-            </p>
-          </div>
+            </Text>
+          </View>
           {summary && (
-            <span className="text-xs font-mono-num text-slate-500 shrink-0">
+            <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
               {summary.recordCounts.totalRecords} records
-            </span>
+            </Text>
           )}
-        </div>
-      </div>
+        </View>
+      </View>
 
       {/* Theme & 5 Languages */}
-      <section className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-4">
-        <h3 className="text-sm font-semibold">{t.appearance}</h3>
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t.appearance}</Text>
 
-        <div className="flex items-center justify-between">
-          <span className="text-sm text-slate-700 dark:text-slate-300">Theme Mode</span>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold flex items-center gap-2"
+        <View style={styles.rowBetween}>
+          <Text style={{ color: colors.text, fontSize: 13 }}>Theme Mode</Text>
+          <Pressable
+            onPress={toggleTheme}
+            style={[styles.themeBtn, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
           >
             {theme === 'dark' ? (
               <>
-                <Moon className="w-4 h-4 text-indigo-400" />
-                Dark Mode
+                <Moon size={15} color="#818CF8" />
+                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Dark</Text>
               </>
             ) : (
               <>
-                <Sun className="w-4 h-4 text-amber-500" />
-                Light Mode
+                <Sun size={15} color="#F59E0B" />
+                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Light</Text>
               </>
             )}
-          </button>
-        </div>
+          </Pressable>
+        </View>
 
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-            <Globe className="w-3.5 h-3.5" />
-            <span>App Language (5 Languages)</span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => (
-              <button
+        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '600' }}>
+          App Language (5 Languages)
+        </Text>
+        <View style={styles.langGrid}>
+          {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => {
+            const active = language === code;
+            return (
+              <Pressable
                 key={code}
-                type="button"
-                onClick={() => setLanguage(code)}
-                className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
-                  language === code
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                }`}
+                onPress={() => setLanguage(code)}
+                style={[
+                  styles.langBtn,
+                  {
+                    backgroundColor: active ? colors.primary : colors.cardAlt,
+                    borderColor: active ? colors.primary : colors.border,
+                  },
+                ]}
               >
-                {LANGUAGE_LABELS[code]}
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+                <Text
+                  style={{
+                    color: active ? '#FFFFFF' : colors.text,
+                    fontSize: 12,
+                    fontWeight: '700',
+                  }}
+                >
+                  {LANGUAGE_LABELS[code]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
 
-      {/* Action Rows */}
-      <div className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setProfileOpen(true)}
-          className="w-full min-h-[56px] px-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
+      {/* Settings Menu */}
+      <View style={[styles.menuCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Pressable
+          onPress={() => setProfileOpen(true)}
+          style={[styles.menuRow, { borderBottomColor: colors.border }]}
         >
-          <span className="flex items-center gap-3 text-sm font-medium">
-            <KeyRound className="w-4 h-4 text-indigo-500" />
-            {t.profileSettings}
-          </span>
-          <span className="text-xs text-slate-400 font-mono-num">
-            {user?.gstNumber || 'Edit'}
-          </span>
-        </button>
+          <View style={styles.menuLeft}>
+            <KeyRound size={17} color={colors.primary} />
+            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
+              {t.profileSettings}
+            </Text>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>{user?.gstNumber || 'Edit'}</Text>
+        </Pressable>
 
-        <button
-          type="button"
-          onClick={() => setPartnersOpen(true)}
-          className="w-full min-h-[56px] px-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
+        <Pressable
+          onPress={() => setPartnersOpen(true)}
+          style={[styles.menuRow, { borderBottomColor: colors.border }]}
         >
-          <span className="flex items-center gap-3 text-sm font-medium">
-            <Users className="w-4 h-4 text-indigo-500" />
-            {t.partnersAccess}
-          </span>
-          <span className="text-xs text-slate-400 font-mono-num">
+          <View style={styles.menuLeft}>
+            <Users size={17} color={colors.primary} />
+            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
+              {t.partnersAccess}
+            </Text>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>
             {(summary?.partners.length || 0) + sharedWorkspaces.length} linked
-          </span>
-        </button>
+          </Text>
+        </Pressable>
 
-        <button
-          type="button"
-          onClick={() => setBackupOpen(true)}
-          className="w-full min-h-[56px] px-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
-        >
-          <span className="flex items-center gap-3 text-sm font-medium">
-            <DatabaseBackup className="w-4 h-4 text-indigo-500" />
-            {t.backupRestore}
-          </span>
-          <span className="text-xs text-slate-400">JSON</span>
-        </button>
+        <Pressable onPress={() => setBackupOpen(true)} style={styles.menuRow}>
+          <View style={styles.menuLeft}>
+            <DatabaseBackup size={17} color={colors.primary} />
+            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
+              {t.backupRestore}
+            </Text>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>JSON</Text>
+        </Pressable>
+      </View>
 
-        <button
-          type="button"
-          onClick={() => setExpoGuideOpen(true)}
-          className="w-full min-h-[56px] px-4 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
-        >
-          <span className="flex items-center gap-3 text-sm font-medium">
-            <Smartphone className="w-4 h-4 text-emerald-500" />
-            {t.expoMobileGuide}
-          </span>
-          <span className="text-xs text-slate-400 font-mono-num">/expo-app</span>
-        </button>
-      </div>
-
-      <button
-        type="button"
-        onClick={logout}
-        className="w-full min-h-[48px] rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-sm font-semibold flex items-center justify-center gap-2"
+      {/* Sign Out */}
+      <Pressable
+        onPress={logout}
+        style={[styles.logoutBtn, { borderColor: colors.danger, backgroundColor: colors.dangerSoft }]}
       >
-        <LogOut className="w-4 h-4" />
-        {t.signOut}
-      </button>
+        <LogOut size={16} color={colors.danger} />
+        <Text style={{ color: colors.danger, fontSize: 14, fontWeight: '700' }}>{t.signOut}</Text>
+      </Pressable>
 
-      {/* Profile & Security Sheet */}
-      <BottomSheet
-        open={profileOpen}
+      {/* Profile Modal */}
+      <NativeSheetModal
+        visible={profileOpen}
         onClose={() => setProfileOpen(false)}
         title={t.profileSettings}
       >
-        <div className="space-y-5">
-          <form onSubmit={handleSaveProfile} className="space-y-3">
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t.name}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={name}
+            onChangeText={setName}
+            placeholder={t.name}
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <TextInput
+            value={businessName}
+            onChangeText={setBusinessName}
+            placeholder={t.businessName}
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.rowTwo}>
+            <TextInput
+              value={brandName}
+              onChangeText={setBrandName}
+              placeholder={t.brandName}
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
             />
-            <input
-              value={businessName}
-              onChange={(e) => setBusinessName(e.target.value)}
-              placeholder={t.businessName}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+            <TextInput
+              value={gstNumber}
+              onChangeText={setGstNumber}
+              placeholder="GSTIN"
+              autoCapitalize="characters"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
             />
-            <div className="grid grid-cols-2 gap-3">
-              <input
-                value={brandName}
-                onChange={(e) => setBrandName(e.target.value)}
-                placeholder={t.brandName}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-              />
-              <input
-                value={gstNumber}
-                onChange={(e) => setGstNumber(e.target.value)}
-                placeholder="GSTIN"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num uppercase"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full min-h-[46px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
+          </View>
+          <Pressable
+            onPress={handleSaveProfile}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.primaryBtnText}>{t.save}</Text>
+          </Pressable>
+
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Change Password</Text>
+          <TextInput
+            secureTextEntry
+            value={currentPassword}
+            onChangeText={setCurrentPassword}
+            placeholder="Current Password"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <TextInput
+            secureTextEntry
+            value={newPassword}
+            onChangeText={setNewPassword}
+            placeholder="New Password"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Pressable
+            onPress={handleChangePassword}
+            style={[styles.outlineBtn, { borderColor: colors.border }]}
+          >
+            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>Update Password</Text>
+          </Pressable>
+
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Recovery PIN</Text>
+          <View style={styles.rowTwo}>
+            <TextInput
+              keyboardType="numeric"
+              secureTextEntry
+              value={recoveryPin}
+              onChangeText={setRecoveryPin}
+              placeholder="4-6 digit PIN"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <Pressable
+              onPress={handleUpdatePin}
+              style={[styles.primaryBtn, { paddingHorizontal: 18, backgroundColor: colors.primary }]}
             >
-              {t.save}
-            </button>
-          </form>
+              <Text style={styles.primaryBtnText}>Save PIN</Text>
+            </Pressable>
+          </View>
+        </View>
+      </NativeSheetModal>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-            <p className="text-xs font-semibold">Change Password</p>
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Current Password"
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-            <input
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="New Password"
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-            <button
-              type="button"
-              onClick={handleChangePassword}
-              className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
-            >
-              Update Password
-            </button>
-          </div>
-
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-            <p className="text-xs font-semibold">Set / Update Recovery PIN</p>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                inputMode="numeric"
-                value={recoveryPin}
-                onChange={(e) => setRecoveryPin(e.target.value)}
-                placeholder="4-6 digit PIN"
-                className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-              <button
-                type="button"
-                onClick={handleUpdatePin}
-                className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
-              >
-                Save PIN
-              </button>
-            </div>
-          </div>
-        </div>
-      </BottomSheet>
-
-      {/* Partner Access Sheet */}
-      <BottomSheet
-        open={partnersOpen}
+      {/* Partners Modal */}
+      <NativeSheetModal
+        visible={partnersOpen}
         onClose={() => setPartnersOpen(false)}
         title={t.partnersAccess}
-        subtitle="Manage multi-shop team access & switch workspaces"
       >
-        <div className="space-y-5">
+        <View style={{ gap: 12 }}>
           {canEditWorkspace && workspaceRole === 'owner' && (
-            <form onSubmit={handleInvitePartner} className="space-y-2.5">
-              <p className="text-xs font-semibold flex items-center gap-1.5">
-                <UserPlus className="w-4 h-4 text-indigo-500" />
-                Add Partner by Email
-              </p>
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  required
-                  value={partnerEmail}
-                  onChange={(e) => setPartnerEmail(e.target.value)}
-                  placeholder="partner@email.com"
-                  className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-                />
-                <select
-                  value={partnerRole}
-                  onChange={(e) =>
-                    setPartnerRole(e.target.value as 'viewer' | 'editor' | 'manager')
-                  }
-                  className="min-h-[42px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
-                >
-                  <option value="viewer">Viewer</option>
-                  <option value="editor">Editor</option>
-                  <option value="manager">Manager</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                className="w-full min-h-[44px] rounded-xl bg-indigo-600 text-white text-xs font-semibold"
+            <View style={{ gap: 8 }}>
+              <TextInput
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={partnerEmail}
+                onChangeText={setPartnerEmail}
+                placeholder="partner@email.com"
+                placeholderTextColor={colors.muted}
+                style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+              />
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {(['viewer', 'editor', 'manager'] as const).map((r) => {
+                  const active = partnerRole === r;
+                  return (
+                    <Pressable
+                      key={r}
+                      onPress={() => setPartnerRole(r)}
+                      style={[
+                        styles.langBtn,
+                        {
+                          flex: 1,
+                          alignItems: 'center',
+                          backgroundColor: active ? colors.primary : colors.cardAlt,
+                          borderColor: active ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? '#FFFFFF' : colors.text,
+                          fontSize: 12,
+                          fontWeight: '600',
+                          textTransform: 'capitalize',
+                        }}
+                      >
+                        {r}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Pressable
+                onPress={handleInvitePartner}
+                style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
               >
-                Grant Partner Access
-              </button>
-            </form>
+                <Text style={styles.primaryBtnText}>Grant Partner Access</Text>
+              </Pressable>
+            </View>
           )}
 
-          {/* Team on my shop */}
           {summary && summary.partners.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-500">Partners on This Shop</p>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
+                Partners on This Shop
+              </Text>
               {summary.partners.map((p) => (
-                <div
+                <View
                   key={p._id}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                  style={[styles.partnerRow, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold truncate">
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
                       {p.partnerName || p.partnerEmail}
-                    </p>
-                    <p className="text-[11px] text-slate-500 truncate">{p.partnerEmail}</p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <select
-                      value={p.role}
-                      onChange={(e) =>
-                        handleUpdatePartnerRole(
-                          p._id,
-                          e.target.value as 'viewer' | 'editor' | 'manager'
-                        )
-                      }
-                      className="min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
-                    >
-                      <option value="viewer">Viewer</option>
-                      <option value="editor">Editor</option>
-                      <option value="manager">Manager</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleRemovePartner(p._id)}
-                      className="p-1.5 text-rose-500"
-                      aria-label="Remove partner"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      {p.partnerEmail} · {p.role}
+                    </Text>
+                  </View>
+                  <Pressable onPress={() => handleRemovePartner(p._id)}>
+                    <Trash2 size={16} color={colors.danger} />
+                  </Pressable>
+                </View>
               ))}
-            </div>
+            </View>
           )}
 
-          {/* Shared with me */}
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-500">Shared Shops Available</p>
-            <button
-              type="button"
-              onClick={() => {
-                switchWorkspace(null);
-                setPartnersOpen(false);
-              }}
-              className={`w-full p-3 rounded-xl border text-left flex items-center justify-between ${
-                !activeWorkspaceId
-                  ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40'
-                  : 'border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              <span className="text-xs font-semibold flex items-center gap-2">
-                <Store className="w-4 h-4" />
+          <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
+            Shared Shops Available
+          </Text>
+          <Pressable
+            onPress={() => {
+              switchWorkspace(null);
+              setPartnersOpen(false);
+            }}
+            style={[
+              styles.partnerRow,
+              {
+                borderColor: !activeWorkspaceId ? colors.primary : colors.border,
+                backgroundColor: !activeWorkspaceId ? colors.primarySoft : colors.cardAlt,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Store size={16} color={colors.primary} />
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
                 My Primary Shop
-              </span>
-              <span className="text-[11px] text-slate-500">Owner</span>
-            </button>
+              </Text>
+            </View>
+            <Text style={{ color: colors.muted, fontSize: 11 }}>Owner</Text>
+          </Pressable>
 
-            {sharedWorkspaces.map((ws) => (
-              <div
+          {sharedWorkspaces.map((ws) => {
+            const active = activeWorkspaceId === ws.ownerId;
+            return (
+              <View
                 key={ws.ownerId}
-                className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                  activeWorkspaceId === ws.ownerId
-                    ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40'
-                    : 'border-slate-200 dark:border-slate-800'
-                }`}
+                style={[
+                  styles.partnerRow,
+                  {
+                    borderColor: active ? colors.primary : colors.border,
+                    backgroundColor: active ? colors.primarySoft : colors.cardAlt,
+                  },
+                ]}
               >
-                <button
-                  type="button"
-                  onClick={() => {
+                <Pressable
+                  onPress={() => {
                     switchWorkspace(ws.ownerId);
                     setPartnersOpen(false);
                   }}
-                  className="text-left min-w-0 flex-1"
+                  style={{ flex: 1 }}
                 >
-                  <p className="text-xs font-semibold truncate">
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
                     {ws.businessName || ws.ownerName || ws.email}
-                  </p>
-                  <p className="text-[11px] text-slate-500">Role: {ws.role}</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleLeaveShop(ws.ownerId)}
-                  className="min-h-[34px] px-2.5 rounded-lg text-rose-500 text-xs font-medium"
-                >
-                  Leave
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </BottomSheet>
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Role: {ws.role}</Text>
+                </Pressable>
+                <Pressable onPress={() => handleLeaveShop(ws.ownerId)}>
+                  <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700' }}>Leave</Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      </NativeSheetModal>
 
-      {/* Backup & Restore Sheet */}
-      <BottomSheet
-        open={backupOpen}
+      {/* Backup & Restore Modal */}
+      <NativeSheetModal
+        visible={backupOpen}
         onClose={() => setBackupOpen(false)}
         title={t.backupRestore}
       >
-        <div className="space-y-4">
-          <button
-            type="button"
-            onClick={handleDownloadBackup}
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
+        <View style={{ gap: 10 }}>
+          <Pressable
+            onPress={handleDownloadBackup}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
           >
-            Download Full Workspace Backup (JSON)
-          </button>
+            <Text style={styles.primaryBtnText}>Share / Save Backup JSON</Text>
+          </Pressable>
 
           {canEditWorkspace && (
             <>
-              <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <label className="block text-xs font-semibold">Restore from Backup JSON</label>
-                <textarea
-                  rows={4}
-                  value={restoreJson}
-                  onChange={(e) => setRestoreJson(e.target.value)}
-                  placeholder="Paste backup JSON here..."
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num"
-                />
-                <button
-                  type="button"
-                  onClick={handleRestoreBackup}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
-                >
+              <TextInput
+                multiline
+                numberOfLines={4}
+                value={restoreJson}
+                onChangeText={setRestoreJson}
+                placeholder="Paste backup JSON here..."
+                placeholderTextColor={colors.muted}
+                style={[styles.textArea, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+              />
+              <Pressable
+                onPress={handleRestoreBackup}
+                style={[styles.outlineBtn, { borderColor: colors.border }]}
+              >
+                <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
                   Restore Workspace
-                </button>
-              </div>
+                </Text>
+              </Pressable>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={handleResetWorkspace}
-                  className="w-full min-h-[44px] rounded-xl border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <AlertTriangle className="w-4 h-4" />
+              <Pressable
+                onPress={handleResetWorkspace}
+                style={[styles.logoutBtn, { borderColor: colors.danger, backgroundColor: colors.dangerSoft }]}
+              >
+                <AlertTriangle size={15} color={colors.danger} />
+                <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '700' }}>
                   Reset Workspace Data
-                </button>
-              </div>
+                </Text>
+              </Pressable>
             </>
           )}
-        </div>
-      </BottomSheet>
-
-      {/* Native Expo Project Info Sheet */}
-      <BottomSheet
-        open={expoGuideOpen}
-        onClose={() => setExpoGuideOpen(false)}
-        title="React Native + Expo Native App"
-        subtitle="Included in /expo-app for Android APK & iOS builds"
-      >
-        <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          <p>
-            A complete React Native + Expo TypeScript project is included in the{' '}
-            <code className="font-mono-num px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
-              /expo-app
-            </code>{' '}
-            directory with Expo SecureStore JWT persistence, native Bottom Tabs, Camera Barcode/QR
-            scanner, Gesture Handler swipeable cards, and EAS APK/IPA build configuration.
-          </p>
-          <div className="p-3 rounded-xl bg-slate-950 text-slate-100 font-mono-num text-[11px] space-y-1">
-            <p>cd expo-app</p>
-            <p>npm install</p>
-            <p>npx expo start</p>
-            <p>eas build -p android --profile preview</p>
-          </div>
-        </div>
-      </BottomSheet>
-    </div>
+        </View>
+      </NativeSheetModal>
+    </ScrollView>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { padding: 14, paddingBottom: 32, gap: 12 },
+  card: { borderRadius: 18, borderWidth: 1, padding: 14, gap: 10 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  themeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  langBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  menuCard: { borderRadius: 18, borderWidth: 1, overflow: 'hidden' },
+  menuRow: {
+    minHeight: 54,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+  },
+  menuLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  logoutBtn: {
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  input: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13,
+  },
+  textArea: {
+    minHeight: 90,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    fontSize: 12,
+    textAlignVertical: 'top',
+  },
+  rowTwo: { flexDirection: 'row', gap: 8 },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  outlineBtn: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  divider: { height: 1, marginVertical: 4 },
+  partnerRow: {
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+});

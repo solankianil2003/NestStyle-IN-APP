@@ -1,93 +1,93 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CheckSquare,
-  Copy,
-  FileUp,
-  PackageCheck,
-  Plus,
-  Printer,
-  RefreshCw,
-  Share2,
-  Trash2,
-} from 'lucide-react';
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Swipeable } from 'react-native-gesture-handler';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import { CheckSquare, Plus, Printer, Square, Trash2, Upload } from 'lucide-react-native';
 import { apiRequest } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
-import { SwipeableRow } from '../components/SwipeableRow';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
+import { getPlatformAccent } from '../theme/colors';
 import type { Order, OrderStatus, Product } from '../types/api';
 import { formatINR, formatShortDate } from '../utils/format';
-import { getPlatformStyle } from '../utils/platformTheme';
 
-interface OrdersScreenProps {
+interface Props {
   onOpenDailyDispatch: () => void;
-  openAddOrderSignal: number;
-  refreshSignal: number;
 }
 
 const PLATFORMS = ['All', 'Meesho', 'Flipkart', 'Amazon', 'Offline'] as const;
+const STATUSES: OrderStatus[] = [
+  'Dispatched',
+  'In Transit',
+  'Delivered',
+  'Customer Return',
+  'RTO',
+];
 
-export function OrdersScreen({
-  onOpenDailyDispatch,
-  openAddOrderSignal,
-  refreshSignal,
-}: OrdersScreenProps) {
-  const { workspaceUser, canEditWorkspace, showToast, t } = useApp();
+export function OrdersScreen({ onOpenDailyDispatch }: Props) {
+  const { colors, canEditWorkspace, workspaceUser, showToast, refreshSignal, activeWorkspaceId, t } =
+    useApp();
+
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [platformFilter, setPlatformFilter] = useState<string>('All');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // New Order Sheet
+  // Create order modal
   const [createOpen, setCreateOpen] = useState(false);
   const [orderNumber, setOrderNumber] = useState('');
   const [orderPlatform, setOrderPlatform] = useState('Meesho');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [selectedVariantId, setSelectedVariantId] = useState('');
   const [orderQty, setOrderQty] = useState('1');
-  const [sellingPrice, setSellingPrice] = useState('349');
-  const [expectedSettlement, setExpectedSettlement] = useState('298');
+  const [sellingPrice, setSellingPrice] = useState('499');
+  const [expectedSettlement, setExpectedSettlement] = useState('410');
 
-  // Bulk Import Sheet
+  // Bulk import modal
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkPlatform, setBulkPlatform] = useState('Meesho');
-  const [bulkText, setBulkText] = useState(
-    'orderNumber,sku,quantity,sellingPrice,expectedSettlement\nMEE-101,UF-TP-BLK-L,2,640,580'
-  );
+  const [bulkCsv, setBulkCsv] = useState('ORD-1001,SKU-01,1,499,410');
 
-  // Share / Print Slip Sheet
-  const [slipOrder, setSlipOrder] = useState<Order | null>(null);
-
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [oRes, pRes] = await Promise.all([
-        apiRequest<{ orders: Order[] }>('/api/orders'),
-        apiRequest<{ products: Product[] }>('/api/products').catch(() => ({ products: [] })),
-      ]);
-      setOrders(oRes.orders || []);
-      const prods = pRes.products || [];
-      setProducts(prods);
-      if (prods[0] && !selectedProductId) {
-        setSelectedProductId(prods[0]._id);
-        setSelectedVariantId(prods[0].variants[0]?._id || '');
+  const loadOrders = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [oRes, pRes] = await Promise.all([
+          apiRequest<{ orders: Order[] }>('/api/orders'),
+          apiRequest<{ products: Product[] }>('/api/products').catch(() => ({ products: [] })),
+        ]);
+        setOrders(oRes.orders || []);
+        const prods = pRes.products || [];
+        setProducts(prods);
+        if (prods[0] && !selectedProductId) {
+          setSelectedProductId(prods[0]._id);
+          if (prods[0].variants[0]) setSelectedVariantId(prods[0].variants[0]._id);
+        }
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast, selectedProductId]);
+    },
+    [selectedProductId, showToast]
+  );
 
   useEffect(() => {
     loadOrders();
-  }, [loadOrders, refreshSignal]);
-
-  useEffect(() => {
-    if (openAddOrderSignal > 0 && canEditWorkspace) {
-      setCreateOpen(true);
-    }
-  }, [openAddOrderSignal, canEditWorkspace]);
+  }, [loadOrders, activeWorkspaceId, refreshSignal]);
 
   const filteredOrders = useMemo(() => {
     if (platformFilter === 'All') return orders;
@@ -103,7 +103,7 @@ export function OrdersScreen({
         body: { status },
       });
       showToast(`Order marked ${status}`, 'success');
-      await loadOrders();
+      await loadOrders(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -116,26 +116,34 @@ export function OrdersScreen({
         method: 'PATCH',
         body: { orderIds: selectedIds, status },
       });
-      showToast(`Updated ${selectedIds.length} orders to ${status}`, 'success');
+      showToast(`Updated ${selectedIds.length} orders`, 'success');
       setSelectedIds([]);
-      await loadOrders();
+      await loadOrders(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleDeleteOrder = async (id: string) => {
-    try {
-      await apiRequest(`/api/orders/${id}`, { method: 'DELETE' });
-      showToast('Order deleted', 'success');
-      await loadOrders();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
+  const handleDeleteOrder = (id: string) => {
+    Alert.alert('Delete Order', 'Delete this order record?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest(`/api/orders/${id}`, { method: 'DELETE' });
+            showToast('Order deleted', 'success');
+            await loadOrders(true);
+          } catch (err) {
+            showToast((err as Error).message, 'error');
+          }
+        },
+      },
+    ]);
   };
 
-  const handleCreateOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateOrder = async () => {
     const prod = products.find((p) => p._id === selectedProductId);
     const variant = prod?.variants.find((v) => v._id === selectedVariantId);
     if (!prod || !variant) {
@@ -166,20 +174,18 @@ export function OrdersScreen({
       showToast('Order created', 'success');
       setCreateOpen(false);
       setOrderNumber('');
-      await loadOrders();
+      await loadOrders(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleBulkImport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const lines = bulkText
+  const handleBulkImport = async () => {
+    const rows = bulkCsv
       .split('\n')
       .map((l) => l.trim())
-      .filter(Boolean);
-    const rows = lines
-      .filter((l, idx) => !(idx === 0 && l.toLowerCase().includes('ordernumber')))
+      .filter(Boolean)
+      .filter((l, i) => !(i === 0 && l.toLowerCase().includes('ordernumber')))
       .map((line) => {
         const [orderNo, sku, qty = '1', sp = '0', exp = '0'] = line.split(',');
         return {
@@ -194,7 +200,7 @@ export function OrdersScreen({
       .filter((r) => r.orderNumber && r.sku);
 
     if (rows.length === 0) {
-      showToast('Paste at least one valid CSV row.', 'error');
+      showToast('Enter at least one CSV row.', 'error');
       return;
     }
     try {
@@ -204,486 +210,508 @@ export function OrdersScreen({
       });
       showToast(`Imported ${rows.length} orders`, 'success');
       setBulkOpen(false);
-      await loadOrders();
+      await loadOrders(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const buildSlipText = (ord: Order) => {
-    const itemsText = ord.items
-      .map((it) => `${it.productTitle} (${it.color}/${it.size}) × ${it.quantity}`)
-      .join('\n');
-    return [
-      `${workspaceUser?.businessName || 'NestStyle'} — Dispatch Slip`,
-      `Order: #${ord.orderNumber} (${ord.platform})`,
-      `Date: ${formatShortDate(ord.orderDate)}`,
-      `Status: ${ord.status}`,
-      itemsText,
-      `Selling: ${formatINR(ord.financials.sellingPrice)} | Est. Bank: ${formatINR(
-        ord.financials.expectedSettlement
-      )}`,
-    ].join('\n');
-  };
-
-  const handleShareSlip = async (ord: Order) => {
-    const text = buildSlipText(ord);
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: `Order #${ord.orderNumber}`, text });
-        return;
-      } catch {
-        // user cancelled or unsupported
-      }
-    }
+  const printSlip = async (ord: Order) => {
+    const itemsHtml = ord.items
+      .map(
+        (it) =>
+          `<li>${it.productTitle} (${it.color}/${it.size}) × ${it.quantity} — ${it.sku}</li>`
+      )
+      .join('');
+    const html = `
+      <html>
+        <body style="font-family:sans-serif;padding:24px;color:#0F172A;">
+          <h2>${workspaceUser?.businessName || 'NestStyle'} — Dispatch Slip</h2>
+          <p><strong>Order:</strong> #${ord.orderNumber} (${ord.platform})</p>
+          <p><strong>Date:</strong> ${formatShortDate(ord.orderDate)} | <strong>Status:</strong> ${ord.status}</p>
+          <ul>${itemsHtml}</ul>
+          <p><strong>Selling:</strong> ${formatINR(ord.financials.sellingPrice)} | <strong>Est. Payout:</strong> ${formatINR(ord.financials.expectedSettlement)}</p>
+        </body>
+      </html>
+    `;
     try {
-      await navigator.clipboard.writeText(text);
-      showToast('Slip summary copied for WhatsApp / Print', 'success');
-    } catch {
-      showToast('Clipboard blocked by browser; use Print instead', 'error');
+      const { uri } = await Print.printToFileAsync({ html });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri);
+      }
+    } catch (err) {
+      showToast((err as Error).message, 'error');
     }
   };
 
   const selectedProduct = products.find((p) => p._id === selectedProductId);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-bold tracking-tight">{t.tabOrders}</h2>
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          {canEditWorkspace && (
-            <>
-              <button
-                type="button"
-                onClick={onOpenDailyDispatch}
-                className="min-h-[40px] px-3 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <PackageCheck className="w-4 h-4" />
-                {t.quickDispatch}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulkOpen(true)}
-                aria-label={t.bulkImport}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-              >
-                <FileUp className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                aria-label={t.addOrder}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={loadOrders}
-            aria-label={t.refresh}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Platform segmented bar */}
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-900 overflow-x-auto no-scrollbar">
-        {PLATFORMS.map((pf) => (
-          <button
-            key={pf}
-            type="button"
-            onClick={() => setPlatformFilter(pf)}
-            className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 active:scale-95 ${
-              platformFilter === pf
-                ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {pf === 'All' ? t.allPlatforms : pf}
-          </button>
-        ))}
-      </div>
-
-      {canEditWorkspace && orders.length > 0 && (
-        <p className="text-xs text-slate-500 dark:text-slate-400">{t.swipeHint}</p>
-      )}
-
-      {/* Bulk action bar when orders selected */}
-      {canEditWorkspace && selectedIds.length > 0 && (
-        <div className="p-3 rounded-2xl bg-indigo-600 text-white flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold">{selectedIds.length} selected</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleBulkStatus('Delivered')}
-              className="min-h-[36px] px-3 rounded-lg bg-white text-indigo-700 text-xs font-semibold"
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadOrders(true);
+            }}
+            tintColor={colors.primary}
+          />
+        }
+      >
+        {/* Top Action Row */}
+        {canEditWorkspace && (
+          <View style={styles.actionRow}>
+            <Pressable
+              onPress={onOpenDailyDispatch}
+              style={[styles.primaryChip, { backgroundColor: colors.primary }]}
             >
-              Mark Delivered
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="min-h-[36px] px-2.5 rounded-lg bg-indigo-700 text-white text-xs"
+              <Text style={styles.primaryChipText}>{t.quickDispatch}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setCreateOpen(true)}
+              style={[styles.outlineChip, { borderColor: colors.border, backgroundColor: colors.card }]}
             >
-              Clear
-            </button>
-          </div>
-        </div>
-      )}
+              <Plus size={14} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>{t.addOrder}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setBulkOpen(true)}
+              style={[styles.outlineChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+            >
+              <Upload size={14} color={colors.muted} />
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>CSV</Text>
+            </Pressable>
+          </View>
+        )}
 
-      {/* Order Cards */}
-      {filteredOrders.length === 0 ? (
-        <div className="p-8 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
-          {loading ? t.loading : t.noData}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {filteredOrders.map((ord) => {
-            const isSelected = selectedIds.includes(ord._id);
-            const pStyle = getPlatformStyle(ord.platform);
+        {/* Platform Filter */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {PLATFORMS.map((p) => {
+              const active = platformFilter === p;
+              return (
+                <Pressable
+                  key={p}
+                  onPress={() => setPlatformFilter(p)}
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: active ? colors.primary : colors.card,
+                      borderColor: active ? colors.primary : colors.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? '#FFFFFF' : colors.text,
+                      fontSize: 12,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {p}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </ScrollView>
+
+        {canEditWorkspace && selectedIds.length > 0 && (
+          <View style={[styles.bulkBar, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+              {selectedIds.length} selected
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              <Pressable
+                onPress={() => handleBulkStatus('Delivered')}
+                style={[styles.miniBtn, { backgroundColor: colors.success }]}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>Delivered</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleBulkStatus('Customer Return')}
+                style={[styles.miniBtn, { backgroundColor: colors.danger }]}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>Return</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        <Text style={{ color: colors.muted, fontSize: 11 }}>{t.swipeHint}</Text>
+
+        {loading && orders.length === 0 ? (
+          <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+        ) : filteredOrders.length === 0 ? (
+          <Text style={{ color: colors.muted, textAlign: 'center', marginTop: 24 }}>{t.noData}</Text>
+        ) : (
+          filteredOrders.map((ord) => {
+            const accent = getPlatformAccent(ord.platform);
+            const checked = selectedIds.includes(ord._id);
             return (
-              <SwipeableRow
+              <Swipeable
                 key={ord._id}
                 enabled={canEditWorkspace}
-                leftAction={{
-                  label: t.markDelivered,
-                  tone: 'emerald',
-                  onTrigger: () => handleStatusChange(ord._id, 'Delivered'),
-                }}
-                rightAction={{
-                  label: t.markReturn,
-                  tone: 'rose',
-                  onTrigger: () => handleStatusChange(ord._id, 'Customer Return'),
+                renderLeftActions={() => (
+                  <View style={[styles.swipeAction, { backgroundColor: colors.success }]}>
+                    <Text style={styles.swipeText}>Delivered</Text>
+                  </View>
+                )}
+                renderRightActions={() => (
+                  <View style={[styles.swipeAction, { backgroundColor: colors.danger }]}>
+                    <Text style={styles.swipeText}>Return</Text>
+                  </View>
+                )}
+                onSwipeableOpen={(dir) => {
+                  handleStatusChange(
+                    ord._id,
+                    dir === 'left' ? 'Delivered' : 'Customer Return'
+                  );
                 }}
               >
-                <div className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-2.5 transition-transform">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      {canEditWorkspace && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedIds((prev) =>
-                              prev.includes(ord._id)
-                                ? prev.filter((x) => x !== ord._id)
-                                : [...prev, ord._id]
-                            )
-                          }
-                          aria-label="Select order"
-                          className={`mt-0.5 min-h-[28px] min-w-[28px] flex items-center justify-center rounded-lg border ${
-                            isSelected
-                              ? 'bg-indigo-600 border-indigo-600 text-white'
-                              : 'border-slate-300 dark:border-slate-700 text-transparent'
-                          }`}
-                        >
-                          <CheckSquare className="w-4 h-4" />
-                        </button>
-                      )}
-                      <span
-                        className={`mt-0.5 w-8 h-8 rounded-xl ${pStyle.tileBg} flex items-center justify-center text-xs font-bold shrink-0`}
-                      >
-                        {pStyle.letter}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold font-mono-num truncate">
-                          #{ord.orderNumber}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          <span className={`font-semibold ${pStyle.textColor}`}>{ord.platform}</span>{' '}
-                          · {formatShortDate(ord.orderDate)} · {ord.status}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <p
-                        className={`text-sm font-bold font-mono-num ${
-                          ord.financials.netProfit >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {formatINR(ord.financials.netProfit)}
-                      </p>
-                      <p className="text-[11px] text-slate-500 font-mono-num">
-                        {ord.settlementStatus}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Items list */}
-                  <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1 border-t border-slate-100 dark:border-slate-800 pt-2">
-                    {ord.items.map((it, idx) => (
-                      <div key={idx} className="flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          {it.productTitle} ({it.color}/{it.size})
-                        </span>
-                        <span className="font-mono-num shrink-0">
-                          {it.sku} · ×{it.quantity}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Action Row */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setSlipOrder(ord)}
-                      className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1.5"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      {t.printSlip}
-                    </button>
-
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <View style={styles.cardTop}>
                     {canEditWorkspace && (
-                      <div className="flex items-center gap-1.5">
-                        {ord.status !== 'Delivered' && (
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(ord._id, 'Delivered')}
-                            className="min-h-[36px] px-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
-                          >
-                            {t.markDelivered}
-                          </button>
+                      <Pressable
+                        onPress={() =>
+                          setSelectedIds((prev) =>
+                            prev.includes(ord._id)
+                              ? prev.filter((x) => x !== ord._id)
+                              : [...prev, ord._id]
+                          )
+                        }
+                      >
+                        {checked ? (
+                          <CheckSquare size={18} color={colors.primary} />
+                        ) : (
+                          <Square size={18} color={colors.muted} />
                         )}
-                        {ord.status !== 'Customer Return' && ord.status !== 'RTO' && (
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(ord._id, 'Customer Return')}
-                            className="min-h-[36px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-semibold"
-                          >
-                            {t.markReturn}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteOrder(ord._id)}
-                          aria-label="Delete order"
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      </Pressable>
                     )}
-                  </div>
-                </div>
-              </SwipeableRow>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>
+                        #{ord.orderNumber}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        {formatShortDate(ord.orderDate)} · {ord.items[0]?.productTitle || 'Garment'}
+                      </Text>
+                    </View>
+                    <View style={[styles.platBadge, { backgroundColor: accent.bg }]}>
+                      <Text style={{ color: accent.fg, fontSize: 11, fontWeight: '700' }}>
+                        {ord.platform}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.cardFinRow}>
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>
+                      Sell {formatINR(ord.financials.sellingPrice)} · Payout{' '}
+                      {formatINR(ord.financials.expectedSettlement)}
+                    </Text>
+                    <Text
+                      style={{
+                        color:
+                          ord.financials.netProfit >= 0 ? colors.success : colors.danger,
+                        fontWeight: '800',
+                        fontSize: 13,
+                      }}
+                    >
+                      Net {formatINR(ord.financials.netProfit)}
+                    </Text>
+                  </View>
+
+                  {canEditWorkspace && (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {STATUSES.map((st) => {
+                          const active = ord.status === st;
+                          return (
+                            <Pressable
+                              key={st}
+                              onPress={() => handleStatusChange(ord._id, st)}
+                              style={[
+                                styles.statusChip,
+                                {
+                                  backgroundColor: active ? colors.primary : colors.cardAlt,
+                                  borderColor: active ? colors.primary : colors.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  color: active ? '#FFFFFF' : colors.muted,
+                                  fontSize: 10,
+                                  fontWeight: '700',
+                                }}
+                              >
+                                {st}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
+                  )}
+
+                  <View style={styles.cardFooter}>
+                    <Pressable onPress={() => printSlip(ord)} style={styles.slipBtn}>
+                      <Printer size={14} color={colors.primary} />
+                      <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+                        {t.printSlip}
+                      </Text>
+                    </Pressable>
+                    {canEditWorkspace && (
+                      <Pressable onPress={() => handleDeleteOrder(ord._id)} hitSlop={8}>
+                        <Trash2 size={15} color={colors.danger} />
+                      </Pressable>
+                    )}
+                  </View>
+                </View>
+              </Swipeable>
+            );
+          })
+        )}
+      </ScrollView>
+
+      {/* Create Order Modal */}
+      <NativeSheetModal
+        visible={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={t.addOrder}
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={orderNumber}
+            onChangeText={setOrderNumber}
+            placeholder="Order Number (auto if blank)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.chipRow}>
+            {(['Meesho', 'Flipkart', 'Amazon', 'Offline'] as const).map((p) => {
+              const active = orderPlatform === p;
+              return (
+                <Pressable
+                  key={p}
+                  onPress={() => setOrderPlatform(p)}
+                  style={[
+                    styles.filterChip,
+                    {
+                      backgroundColor: active ? colors.primary : colors.cardAlt,
+                      borderColor: active ? colors.primary : colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 12 }}>{p}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '600' }}>Garment</Text>
+          {products.slice(0, 6).map((prod) => {
+            const active = selectedProductId === prod._id;
+            return (
+              <Pressable
+                key={prod._id}
+                onPress={() => {
+                  setSelectedProductId(prod._id);
+                  if (prod.variants[0]) setSelectedVariantId(prod.variants[0]._id);
+                }}
+                style={[
+                  styles.selectItem,
+                  {
+                    backgroundColor: active ? colors.primarySoft : colors.cardAlt,
+                    borderColor: active ? colors.primary : colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{prod.title}</Text>
+              </Pressable>
             );
           })}
-        </div>
-      )}
-
-      {/* Create Order Sheet */}
-      <BottomSheet open={createOpen} onClose={() => setCreateOpen(false)} title={t.addOrder}>
-        <form onSubmit={handleCreateOrder} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Order #</label>
-              <input
-                value={orderNumber}
-                onChange={(e) => setOrderNumber(e.target.value)}
-                placeholder="MEE-9921"
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Platform</label>
-              <select
-                value={orderPlatform}
-                onChange={(e) => setOrderPlatform(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-              >
-                <option value="Meesho">Meesho</option>
-                <option value="Flipkart">Flipkart</option>
-                <option value="Amazon">Amazon</option>
-                <option value="Offline">Offline</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Garment</label>
-            <select
-              value={selectedProductId}
-              onChange={(e) => {
-                const pid = e.target.value;
-                setSelectedProductId(pid);
-                const found = products.find((p) => p._id === pid);
-                setSelectedVariantId(found?.variants[0]?._id || '');
-              }}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              {products.map((p) => (
-                <option key={p._id} value={p._id}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Variant (Color / Size)</label>
-            <select
-              value={selectedVariantId}
-              onChange={(e) => setSelectedVariantId(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              {selectedProduct?.variants.map((v) => (
-                <option key={v._id} value={v._id}>
-                  {v.sku} · {v.color}/{v.size} (Stock: {v.stock})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Qty</label>
-              <input
-                type="number"
-                min="1"
-                value={orderQty}
-                onChange={(e) => setOrderQty(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Selling ₹</label>
-              <input
-                type="number"
-                value={sellingPrice}
-                onChange={(e) => setSellingPrice(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bank Est ₹</label>
-              <input
-                type="number"
-                value={expectedSettlement}
-                onChange={(e) => setExpectedSettlement(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
+          {selectedProduct && (
+            <View style={styles.chipRow}>
+              {selectedProduct.variants.map((v) => {
+                const active = selectedVariantId === v._id;
+                return (
+                  <Pressable
+                    key={v._id}
+                    onPress={() => setSelectedVariantId(v._id)}
+                    style={[
+                      styles.filterChip,
+                      {
+                        backgroundColor: active ? colors.primary : colors.cardAlt,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 11 }}>
+                      {v.color}/{v.size} ({v.stock})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TextInput
+              keyboardType="numeric"
+              value={orderQty}
+              onChangeText={setOrderQty}
+              placeholder="Qty"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={sellingPrice}
+              onChangeText={setSellingPrice}
+              placeholder="Selling ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={expectedSettlement}
+              onChangeText={setExpectedSettlement}
+              placeholder="Payout ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <Pressable
+            onPress={handleCreateOrder}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
           >
-            Create Order
-          </button>
-        </form>
-      </BottomSheet>
+            <Text style={styles.primaryBtnText}>Create Order</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
 
-      {/* Bulk Import Sheet */}
-      <BottomSheet
-        open={bulkOpen}
+      {/* Bulk CSV Import Modal */}
+      <NativeSheetModal
+        visible={bulkOpen}
         onClose={() => setBulkOpen(false)}
         title={t.bulkImport}
-        subtitle="Paste CSV rows: orderNumber,sku,quantity,sellingPrice,expectedSettlement"
+        subtitle="Format: orderNumber,sku,qty,sellingPrice,expectedSettlement"
       >
-        <form onSubmit={handleBulkImport} className="space-y-3">
-          <select
+        <View style={{ gap: 10 }}>
+          <TextInput
             value={bulkPlatform}
-            onChange={(e) => setBulkPlatform(e.target.value)}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          >
-            <option value="Meesho">Meesho</option>
-            <option value="Flipkart">Flipkart</option>
-            <option value="Amazon">Amazon</option>
-            <option value="Offline">Offline</option>
-          </select>
-          <textarea
-            rows={6}
-            value={bulkText}
-            onChange={(e) => setBulkText(e.target.value)}
-            className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num"
+            onChangeText={setBulkPlatform}
+            placeholder="Platform"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
           />
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
+          <TextInput
+            multiline
+            numberOfLines={5}
+            value={bulkCsv}
+            onChangeText={setBulkCsv}
+            style={[styles.textArea, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Pressable
+            onPress={handleBulkImport}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
           >
-            Import Orders
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Shareable / Printable Slip Sheet */}
-      <BottomSheet
-        open={Boolean(slipOrder)}
-        onClose={() => setSlipOrder(null)}
-        title="Dispatch & Order Slip"
-        subtitle={slipOrder ? `#${slipOrder.orderNumber}` : ''}
-      >
-        {slipOrder && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono-num text-xs space-y-2">
-              <div className="flex justify-between font-bold text-sm">
-                <span>{workspaceUser?.businessName || 'NestStyle'}</span>
-                <span>{slipOrder.platform}</span>
-              </div>
-              <p>
-                Order: #{slipOrder.orderNumber} · {formatShortDate(slipOrder.orderDate)}
-              </p>
-              <p>Status: {slipOrder.status}</p>
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-2 space-y-1">
-                {slipOrder.items.map((it, i) => (
-                  <div key={i} className="flex justify-between">
-                    <span>
-                      {it.productTitle} ({it.color}/{it.size})
-                    </span>
-                    <span>×{it.quantity}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-2 flex justify-between font-bold">
-                <span>Selling: {formatINR(slipOrder.financials.sellingPrice)}</span>
-                <span>Net: {formatINR(slipOrder.financials.netProfit)}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" />
-                Print
-              </button>
-              <button
-                type="button"
-                onClick={() => handleShareSlip(slipOrder)}
-                className="min-h-[44px] rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" />
-                Share
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(buildSlipText(slipOrder));
-                    showToast('Copied slip text', 'success');
-                  } catch {
-                    showToast('Clipboard blocked by browser; use Print instead', 'error');
-                  }
-                }}
-                className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Copy className="w-4 h-4" />
-                Copy
-              </button>
-            </div>
-          </div>
-        )}
-      </BottomSheet>
-    </div>
+            <Text style={styles.primaryBtnText}>Import Orders</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { padding: 14, paddingBottom: 30, gap: 10 },
+  actionRow: { flexDirection: 'row', gap: 8 },
+  primaryChip: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  primaryChipText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  outlineChip: {
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  bulkBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  miniBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  swipeAction: {
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    borderRadius: 16,
+    marginVertical: 2,
+  },
+  swipeText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  card: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  platBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+  cardFinRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  statusChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: 4,
+  },
+  slipBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  selectItem: { padding: 10, borderRadius: 10, borderWidth: 1 },
+  input: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13,
+  },
+  textArea: {
+    minHeight: 100,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+});

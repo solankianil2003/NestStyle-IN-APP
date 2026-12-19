@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Building2,
-  CreditCard,
-  FileUp,
-  Plus,
-  Receipt,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { CheckSquare, Plus, Square, Trash2, Upload } from 'lucide-react-native';
 import { apiRequest } from '../api/client';
-import { BottomSheet } from '../components/BottomSheet';
+import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
 import type {
   Expense,
@@ -18,29 +21,29 @@ import type {
   SupplierSummary,
 } from '../types/api';
 import { formatINR, formatShortDate } from '../utils/format';
-import { getPlatformStyle } from '../utils/platformTheme';
 
-interface BankScreenProps {
-  openAddExpenseSignal: number;
-  openAddSettlementSignal: number;
-  refreshSignal: number;
-}
+type BankTabKey = 'settlements' | 'expenses' | 'suppliers';
 
-type BankSubTab = 'settlements' | 'expenses' | 'suppliers';
+export function BankScreen() {
+  const { colors, canEditWorkspace, showToast, refreshSignal, activeWorkspaceId, t } = useApp();
 
-export function BankScreen({
-  openAddExpenseSignal,
-  openAddSettlementSignal,
-  refreshSignal,
-}: BankScreenProps) {
-  const { canEditWorkspace, showToast, t } = useApp();
-  const [subTab, setSubTab] = useState<BankSubTab>('settlements');
+  const [subTab, setSubTab] = useState<BankTabKey>('settlements');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [settlementsData, setSettlementsData] = useState<SettlementsResponse | null>(null);
   const [unsettledOrders, setUnsettledOrders] = useState<Order[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierSummary[]>([]);
+
+  // Expense modal
+  const [expenseOpen, setExpenseOpen] = useState(false);
+  const [expTitle, setExpTitle] = useState('');
+  const [expCategory, setExpCategory] = useState('Ads');
+  const [expPlatform, setExpPlatform] = useState('Meesho');
+  const [expAmount, setExpAmount] = useState('');
+  const [expGstItc, setExpGstItc] = useState('0');
+  const [expMode, setExpMode] = useState('UPI');
 
   // Settlement modal
   const [settleOpen, setSettleOpen] = useState(false);
@@ -52,143 +55,82 @@ export function BankScreen({
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
 
   // Bulk settlement modal
-  const [bulkSettleOpen, setBulkSettleOpen] = useState(false);
-  const [bulkSettlePlatform, setBulkSettlePlatform] = useState('Meesho');
-  const [bulkSettleCsv, setBulkSettleCsv] = useState(
-    'settlementRef,totalAmount,tdsDeducted,adsOrPenaltyDeduction\nUTR-HDFC9911,4520,45,0'
-  );
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkPlatform, setBulkPlatform] = useState('Meesho');
+  const [bulkCsv, setBulkCsv] = useState('NEFT-9012,12450,125,0');
 
-  // Expense modal
-  const [expenseOpen, setExpenseOpen] = useState(false);
-  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
-  const [expTitle, setExpTitle] = useState('');
-  const [expCategory, setExpCategory] = useState('Garment Purchase');
-  const [expPlatform, setExpPlatform] = useState('All');
-  const [expAmount, setExpAmount] = useState('');
-  const [expGstItc, setExpGstItc] = useState('0');
-  const [expVendor, setExpVendor] = useState('');
-  const [expInvoice, setExpInvoice] = useState('');
-  const [expMode, setExpMode] = useState('UPI');
-
-  // Supplier payment modal
-  const [supplierModal, setSupplierModal] = useState<SupplierSummary | null>(null);
+  // Supplier modal
+  const [activeSupplier, setActiveSupplier] = useState<SupplierSummary | null>(null);
   const [payAmount, setPayAmount] = useState('');
-  const [payMode, setPayMode] = useState('Bank Transfer');
+  const [payMode, setPayMode] = useState('UPI');
   const [payRef, setPayRef] = useState('');
-  const [payNotes, setPayNotes] = useState('');
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [sRes, uRes, eRes, supRes] = await Promise.all([
-        apiRequest<SettlementsResponse>('/api/settlements'),
-        apiRequest<{ orders: Order[] }>('/api/settlements/unsettled-orders').catch(() => ({
-          orders: [],
-        })),
-        apiRequest<{ expenses: Expense[] }>('/api/expenses'),
-        apiRequest<{ suppliers: SupplierSummary[] }>('/api/suppliers'),
-      ]);
-      setSettlementsData(sRes);
-      setUnsettledOrders(uRes.orders || []);
-      setExpenses(eRes.expenses || []);
-      setSuppliers(supRes.suppliers || []);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [sRes, uRes, eRes, supRes] = await Promise.all([
+          apiRequest<SettlementsResponse>('/api/settlements'),
+          apiRequest<{ orders: Order[] }>('/api/settlements/unsettled-orders').catch(() => ({
+            orders: [],
+          })),
+          apiRequest<{ expenses: Expense[] }>('/api/expenses'),
+          apiRequest<{ suppliers: SupplierSummary[] }>('/api/suppliers'),
+        ]);
+        setSettlementsData(sRes);
+        setUnsettledOrders(uRes.orders || []);
+        setExpenses(eRes.expenses || []);
+        setSuppliers(supRes.suppliers || []);
+      } catch (err) {
+        showToast((err as Error).message, 'error');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     loadAll();
-  }, [loadAll, refreshSignal]);
+  }, [loadAll, activeWorkspaceId, refreshSignal]);
 
-  useEffect(() => {
-    if (openAddExpenseSignal > 0 && canEditWorkspace) {
-      setSubTab('expenses');
-      openCreateExpense();
+  const handleSaveExpense = async () => {
+    if (!expTitle.trim() || !expAmount) {
+      showToast('Enter expense title and amount.', 'error');
+      return;
     }
-  }, [openAddExpenseSignal, canEditWorkspace]);
-
-  useEffect(() => {
-    if (openAddSettlementSignal > 0 && canEditWorkspace) {
-      setSubTab('settlements');
-      setSettleOpen(true);
-    }
-  }, [openAddSettlementSignal, canEditWorkspace]);
-
-  const openCreateExpense = () => {
-    setEditingExpenseId(null);
-    setExpTitle('');
-    setExpCategory('Packaging Purchase');
-    setExpPlatform('All');
-    setExpAmount('');
-    setExpGstItc('0');
-    setExpVendor('');
-    setExpInvoice('');
-    setExpMode('UPI');
-    setExpenseOpen(true);
-  };
-
-  const openEditExpense = (exp: Expense) => {
-    setEditingExpenseId(exp._id);
-    setExpTitle(exp.title);
-    setExpCategory(exp.category);
-    setExpPlatform(exp.platform || 'All');
-    setExpAmount(String(exp.amount));
-    setExpGstItc(String(exp.gstInputCredit || 0));
-    setExpVendor(exp.vendorName || '');
-    setExpInvoice(exp.invoiceNumber || '');
-    setExpMode(exp.paymentMode || 'UPI');
-    setExpenseOpen(true);
-  };
-
-  const handleSaveExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const payload = {
-      title: expTitle.trim(),
-      category: expCategory,
-      platform: expPlatform,
-      amount: Number(expAmount) || 0,
-      gstInputCredit: Number(expGstItc) || 0,
-      vendorName: expVendor.trim(),
-      invoiceNumber: expInvoice.trim(),
-      paymentMode: expMode,
-    };
     try {
-      if (editingExpenseId) {
-        await apiRequest(`/api/expenses/${editingExpenseId}`, { method: 'PUT', body: payload });
-        showToast('Expense updated', 'success');
-      } else {
-        await apiRequest('/api/expenses', { method: 'POST', body: payload });
-        showToast('Expense recorded', 'success');
-      }
+      await apiRequest('/api/expenses', {
+        method: 'POST',
+        body: {
+          title: expTitle.trim(),
+          category: expCategory,
+          platform: expPlatform,
+          amount: Number(expAmount) || 0,
+          gstInputCredit: Number(expGstItc) || 0,
+          paymentMode: expMode,
+        },
+      });
+      showToast('Expense recorded', 'success');
       setExpenseOpen(false);
-      await loadAll();
+      setExpTitle('');
+      setExpAmount('');
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleDeleteExpense = async (id: string) => {
-    try {
-      await apiRequest(`/api/expenses/${id}`, { method: 'DELETE' });
-      showToast('Expense deleted', 'success');
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleSaveSettlement = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveSettlement = async () => {
     const total = Number(settleAmount) || 0;
     const linkedOrders = selectedOrderIds.map((oid) => {
       const ord = unsettledOrders.find((o) => o._id === oid);
       return {
         order: oid,
         orderNumber: ord?.orderNumber || '',
-        settledAmount: ord?.financials.expectedSettlement || Math.round(total / selectedOrderIds.length),
+        settledAmount:
+          ord?.financials.expectedSettlement || Math.round(total / selectedOrderIds.length),
       };
     });
     try {
@@ -208,23 +150,21 @@ export function BankScreen({
       setSelectedOrderIds([]);
       setSettleRef('');
       setSettleAmount('');
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleBulkSettlement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const rows = bulkSettleCsv
+  const handleBulkSettlement = async () => {
+    const rows = bulkCsv
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
-      .filter((l, i) => !(i === 0 && l.toLowerCase().includes('settlementref')))
       .map((line) => {
         const [ref, amt = '0', tds = '0', ads = '0'] = line.split(',');
         return {
-          platform: bulkSettlePlatform,
+          platform: bulkPlatform,
           settlementRef: ref?.trim(),
           totalAmount: Number(amt) || 0,
           tdsDeducted: Number(tds) || 0,
@@ -232,592 +172,585 @@ export function BankScreen({
         };
       })
       .filter((r) => r.settlementRef && r.totalAmount > 0);
-
+    if (rows.length === 0) {
+      showToast('Enter at least one valid row.', 'error');
+      return;
+    }
     try {
       await apiRequest('/api/settlements/bulk-import', {
         method: 'POST',
-        body: { platform: bulkSettlePlatform, settlements: rows },
+        body: { platform: bulkPlatform, settlements: rows },
       });
       showToast(`Imported ${rows.length} payouts`, 'success');
-      setBulkSettleOpen(false);
-      await loadAll();
+      setBulkOpen(false);
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleDeleteSettlement = async (id: string) => {
-    try {
-      await apiRequest(`/api/settlements/${id}`, { method: 'DELETE' });
-      showToast('Settlement removed', 'success');
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleSupplierPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supplierModal) return;
+  const handleRecordSupplierPayment = async () => {
+    if (!activeSupplier || !payAmount) return;
     try {
       await apiRequest('/api/suppliers/transactions', {
         method: 'POST',
         body: {
-          supplierName: supplierModal.supplierName,
+          supplierName: activeSupplier.supplierName,
           amount: Number(payAmount) || 0,
           paymentMode: payMode,
           reference: payRef.trim(),
-          notes: payNotes.trim(),
         },
       });
-      showToast(`Payment recorded for ${supplierModal.supplierName}`, 'success');
-      setSupplierModal(null);
+      showToast('Supplier payment recorded', 'success');
+      setActiveSupplier(null);
       setPayAmount('');
       setPayRef('');
-      setPayNotes('');
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleDeleteSupplierTx = async (txId: string) => {
-    try {
-      await apiRequest(`/api/suppliers/transactions/${txId}`, { method: 'DELETE' });
-      showToast('Transaction deleted', 'success');
-      setSupplierModal(null);
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
+  const sum = settlementsData?.summary;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xl font-bold tracking-tight">{t.tabBank}</h2>
-        <button
-          type="button"
-          onClick={loadAll}
-          aria-label={t.refresh}
-          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-        </button>
-      </div>
-
-      {/* Sub-navigation */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-200/80 dark:bg-slate-900">
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <View style={[styles.subTabBar, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
         {(
           [
             ['settlements', t.settlements],
             ['expenses', t.expenses],
             ['suppliers', t.suppliers],
-          ] as Array<[BankSubTab, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setSubTab(key)}
-            className={`min-w-0 min-h-[38px] px-1.5 sm:px-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap truncate active:scale-95 ${
-              subTab === key
-                ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* BANK SETTLEMENTS */}
-      {subTab === 'settlements' && (
-        <div className="space-y-3">
-          {settlementsData?.summary && (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-4 rounded-2xl bg-gradient-to-br from-white to-emerald-50/80 dark:from-[#111827] dark:to-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/50">
-                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                  {t.bankReceived}
-                </p>
-                <p className="text-lg font-bold font-mono-num text-emerald-600 dark:text-emerald-400 mt-1">
-                  {formatINR(settlementsData.summary.totalBankReceived)}
-                </p>
-              </div>
-              <div className="p-4 rounded-2xl bg-gradient-to-br from-white to-amber-50/80 dark:from-[#111827] dark:to-amber-950/25 border border-amber-200/70 dark:border-amber-900/50">
-                <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                  {t.pendingPayout}
-                </p>
-                <p className="text-lg font-bold font-mono-num text-amber-600 dark:text-amber-400 mt-1">
-                  {formatINR(settlementsData.summary.pendingReceivable)}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {canEditWorkspace && (
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setSettleOpen(true)}
-                className="flex-1 min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition-all"
-              >
-                <CreditCard className="w-4 h-4" />
-                {t.addSettlement}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulkSettleOpen(true)}
-                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-semibold flex items-center gap-1.5"
-              >
-                <FileUp className="w-4 h-4" />
-                CSV
-              </button>
-            </div>
-          )}
-
-          <div className="space-y-2.5">
-            {(settlementsData?.settlements || []).map((st) => {
-              const pStyle = getPlatformStyle(st.platform);
-              return (
-                <div
-                  key={st._id}
-                  className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-xl ${pStyle.tileBg} flex items-center justify-center text-xs font-bold shrink-0`}
-                    >
-                      {pStyle.letter}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold font-mono-num truncate">
-                        {st.settlementRef}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                        {st.platform} · {formatShortDate(st.settlementDate)} · TDS{' '}
-                        {formatINR(st.tdsDeducted)}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <p className="text-sm font-bold font-mono-num text-emerald-600 dark:text-emerald-400">
-                      {formatINR(st.totalAmount)}
-                    </p>
-                    {canEditWorkspace && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSettlement(st._id)}
-                        aria-label="Delete settlement"
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* EXPENSES */}
-      {subTab === 'expenses' && (
-        <div className="space-y-3">
-          {canEditWorkspace && (
-            <button
-              type="button"
-              onClick={openCreateExpense}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+          ] as Array<[BankTabKey, string]>
+        ).map(([key, label]) => {
+          const active = subTab === key;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setSubTab(key)}
+              style={[
+                styles.subTabBtn,
+                active && { borderBottomColor: colors.primary, borderBottomWidth: 2 },
+              ]}
             >
-              <Plus className="w-4 h-4" />
-              {t.addExpense}
-            </button>
-          )}
-
-          <div className="space-y-2.5">
-            {expenses.map((exp) => (
-              <div
-                key={exp._id}
-                className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+              <Text
+                style={{
+                  color: active ? colors.primary : colors.muted,
+                  fontSize: 12,
+                  fontWeight: active ? '700' : '600',
+                }}
+                numberOfLines={1}
               >
-                <button
-                  type="button"
-                  onClick={() => canEditWorkspace && openEditExpense(exp)}
-                  className="text-left min-w-0 flex-1"
-                >
-                  <p className="text-sm font-semibold truncate">{exp.title}</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {exp.category} · {exp.paymentMode} · {formatShortDate(exp.expenseDate)}
-                    {exp.gstInputCredit > 0 ? ` · ITC ${formatINR(exp.gstInputCredit)}` : ''}
-                  </p>
-                </button>
-                <div className="flex items-center gap-2 shrink-0">
-                  <p className="text-sm font-bold font-mono-num">{formatINR(exp.amount)}</p>
-                  {canEditWorkspace && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteExpense(exp._id)}
-                      aria-label="Delete expense"
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
-      {/* SUPPLIER KHATA */}
-      {subTab === 'suppliers' && (
-        <div className="space-y-3">
-          {suppliers.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
-              {loading ? t.loading : t.noData}
-            </div>
-          ) : (
-            suppliers.map((sup) => (
-              <div
-                key={sup.supplierKey}
-                className="p-4 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-indigo-500 shrink-0" />
-                      <h3 className="text-sm font-bold truncate">{sup.supplierName}</h3>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mt-0.5">
-                      {t.totalPurchases}: {formatINR(sup.totalPurchases)} · {t.totalPaid}:{' '}
-                      {formatINR(sup.totalPaid)}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-sm font-bold font-mono-num text-amber-600 dark:text-amber-400">
-                      {formatINR(sup.balanceDue)}
-                    </p>
-                    <p className="text-[11px] text-slate-500">{t.balanceDue}</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-xs text-slate-500">
-                    {sup.billCount} bills · {sup.paymentCount} payments
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSupplierModal(sup)}
-                    className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5"
-                  >
-                    <Receipt className="w-3.5 h-3.5" />
-                    {canEditWorkspace ? t.recordPayment : 'View Khata'}
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Add Bank Settlement Sheet */}
-      <BottomSheet
-        open={settleOpen}
-        onClose={() => setSettleOpen(false)}
-        title={t.addSettlement}
-        subtitle={`${unsettledOrders.length} unsettled orders available`}
-      >
-        <form onSubmit={handleSaveSettlement} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={settlePlatform}
-              onChange={(e) => setSettlePlatform(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              <option value="Meesho">Meesho</option>
-              <option value="Flipkart">Flipkart</option>
-              <option value="Amazon">Amazon</option>
-              <option value="Offline">Offline</option>
-            </select>
-            <input
-              required
-              value={settleRef}
-              onChange={(e) => setSettleRef(e.target.value)}
-              placeholder="UTR Reference"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-            />
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Bank Credited ₹</label>
-              <input
-                type="number"
-                required
-                value={settleAmount}
-                onChange={(e) => setSettleAmount(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">TDS ₹</label>
-              <input
-                type="number"
-                value={settleTds}
-                onChange={(e) => setSettleTds(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Ads/Penalty ₹</label>
-              <input
-                type="number"
-                value={settleAds}
-                onChange={(e) => setSettleAds(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          {unsettledOrders.length > 0 && (
-            <div className="space-y-1.5 max-h-40 overflow-y-auto">
-              <p className="text-xs font-medium text-slate-500">Link Unsettled Orders</p>
-              {unsettledOrders.map((ord) => {
-                const checked = selectedOrderIds.includes(ord._id);
-                return (
-                  <button
-                    key={ord._id}
-                    type="button"
-                    onClick={() =>
-                      setSelectedOrderIds((prev) =>
-                        checked ? prev.filter((x) => x !== ord._id) : [...prev, ord._id]
-                      )
-                    }
-                    className={`w-full p-2.5 rounded-xl border text-left text-xs flex justify-between ${
-                      checked
-                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40'
-                        : 'border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <span className="font-mono-num font-semibold">
-                      #{ord.orderNumber} ({ord.platform})
-                    </span>
-                    <span className="font-mono-num">
-                      {formatINR(ord.financials.expectedSettlement)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-          >
-            Save Payout
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Bulk Settlement CSV Sheet */}
-      <BottomSheet
-        open={bulkSettleOpen}
-        onClose={() => setBulkSettleOpen(false)}
-        title="Bulk Payout CSV Import"
-      >
-        <form onSubmit={handleBulkSettlement} className="space-y-3">
-          <select
-            value={bulkSettlePlatform}
-            onChange={(e) => setBulkSettlePlatform(e.target.value)}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          >
-            <option value="Meesho">Meesho</option>
-            <option value="Flipkart">Flipkart</option>
-            <option value="Amazon">Amazon</option>
-          </select>
-          <textarea
-            rows={5}
-            value={bulkSettleCsv}
-            onChange={(e) => setBulkSettleCsv(e.target.value)}
-            className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-num"
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadAll(true);
+            }}
+            tintColor={colors.primary}
           />
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-          >
-            Import Payouts
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Add / Edit Expense Sheet */}
-      <BottomSheet
-        open={expenseOpen}
-        onClose={() => setExpenseOpen(false)}
-        title={editingExpenseId ? 'Edit Expense' : t.addExpense}
-      >
-        <form onSubmit={handleSaveExpense} className="space-y-3">
-          <input
-            required
-            value={expTitle}
-            onChange={(e) => setExpTitle(e.target.value)}
-            placeholder="Meesho Polybags 10x12"
-            className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={expCategory}
-              onChange={(e) => setExpCategory(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              <option value="Garment Purchase">Garment Purchase</option>
-              <option value="Packaging Purchase">Packaging Purchase</option>
-              <option value="Shipping & Transport">Shipping & Transport</option>
-              <option value="Ads & Marketing">Ads & Marketing</option>
-              <option value="Rent & Utilities">Rent & Utilities</option>
-              <option value="Staff & Wages">Staff & Wages</option>
-            </select>
-            <select
-              value={expMode}
-              onChange={(e) => setExpMode(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            >
-              <option value="UPI">UPI</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Cash">Cash</option>
-              <option value="Card">Card</option>
-            </select>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Amount ₹</label>
-              <input
-                type="number"
-                required
-                value={expAmount}
-                onChange={(e) => setExpAmount(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">GST ITC ₹</label>
-              <input
-                type="number"
-                value={expGstItc}
-                onChange={(e) => setExpGstItc(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-              />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <input
-              value={expVendor}
-              onChange={(e) => setExpVendor(e.target.value)}
-              placeholder="Vendor / Mill Name"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-            />
-            <input
-              value={expInvoice}
-              onChange={(e) => setExpInvoice(e.target.value)}
-              placeholder="Invoice #"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-            />
-          </div>
-          <button
-            type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-indigo-600 text-white text-sm font-semibold"
-          >
-            {t.save}
-          </button>
-        </form>
-      </BottomSheet>
-
-      {/* Supplier Khata & Payment Sheet */}
-      <BottomSheet
-        open={Boolean(supplierModal)}
-        onClose={() => setSupplierModal(null)}
-        title={supplierModal?.supplierName || ''}
-        subtitle={
-          supplierModal ? `${t.balanceDue}: ${formatINR(supplierModal.balanceDue)}` : ''
         }
       >
-        {supplierModal && (
-          <div className="space-y-4">
-            {canEditWorkspace && (
-              <form onSubmit={handleSupplierPayment} className="space-y-2.5 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <p className="text-xs font-semibold">{t.recordPayment}</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    required
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    placeholder="Amount ₹"
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-sm font-mono-num"
-                  />
-                  <select
-                    value={payMode}
-                    onChange={(e) => setPayMode(e.target.value)}
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-sm"
+        {loading && !settlementsData ? (
+          <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+        ) : (
+          <>
+            {subTab === 'settlements' && (
+              <>
+                {sum && (
+                  <View style={styles.kpiGrid}>
+                    <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>{t.bankReceived}</Text>
+                      <Text style={{ color: colors.success, fontSize: 18, fontWeight: '800' }}>
+                        {formatINR(sum.totalBankReceived)}
+                      </Text>
+                    </View>
+                    <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>{t.pendingPayout}</Text>
+                      <Text style={{ color: colors.warning, fontSize: 18, fontWeight: '800' }}>
+                        {formatINR(sum.pendingReceivable)}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                {canEditWorkspace && (
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      onPress={() => setSettleOpen(true)}
+                      style={[styles.addBtn, { flex: 1, backgroundColor: colors.primary }]}
+                    >
+                      <Plus size={15} color="#FFFFFF" />
+                      <Text style={styles.addBtnText}>{t.addSettlement}</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setBulkOpen(true)}
+                      style={[styles.outlineBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+                    >
+                      <Upload size={14} color={colors.muted} />
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>CSV</Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                {(settlementsData?.settlements || []).map((st) => (
+                  <View
+                    key={st._id}
+                    style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
                   >
-                    <option value="Bank Transfer">Bank Transfer</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Cash">Cash</option>
-                  </select>
-                </div>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  placeholder="UTR / Reference #"
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-sm font-mono-num"
-                />
-                <button
-                  type="submit"
-                  className="w-full min-h-[44px] rounded-xl bg-indigo-600 text-white text-xs font-semibold"
-                >
-                  Save Payment
-                </button>
-              </form>
+                    <View style={styles.cardTop}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>
+                          {st.settlementRef}
+                        </Text>
+                        <Text style={{ color: colors.muted, fontSize: 11 }}>
+                          {st.platform} · {formatShortDate(st.settlementDate)} · TDS{' '}
+                          {formatINR(st.tdsDeducted)}
+                        </Text>
+                      </View>
+                      <Text style={{ color: colors.success, fontWeight: '800', fontSize: 15 }}>
+                        {formatINR(st.totalAmount)}
+                      </Text>
+                    </View>
+                    {canEditWorkspace && (
+                      <Pressable
+                        onPress={() =>
+                          Alert.alert('Delete Payout', 'Delete this settlement?', [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Delete',
+                              style: 'destructive',
+                              onPress: async () => {
+                                await apiRequest(`/api/settlements/${st._id}`, { method: 'DELETE' });
+                                loadAll(true);
+                              },
+                            },
+                          ])
+                        }
+                        style={{ alignSelf: 'flex-end' }}
+                      >
+                        <Trash2 size={15} color={colors.danger} />
+                      </Pressable>
+                    )}
+                  </View>
+                ))}
+              </>
             )}
 
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {supplierModal.ledger.map((entry) => (
-                <div key={entry.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold truncate">{entry.title}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {entry.entryType.toUpperCase()} · {formatShortDate(entry.date)}
-                      {entry.reference ? ` · ${entry.reference}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`text-xs font-bold font-mono-num ${
-                        entry.entryType === 'payment'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : ''
-                      }`}
-                    >
-                      {entry.entryType === 'payment' ? '-' : '+'}
-                      {formatINR(entry.amount)}
-                    </span>
-                    {canEditWorkspace && entry.deletable && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSupplierTx(entry.rawId)}
-                        aria-label="Delete payment"
-                        className="text-rose-500 p-1"
+            {subTab === 'expenses' && (
+              <>
+                {canEditWorkspace && (
+                  <Pressable
+                    onPress={() => setExpenseOpen(true)}
+                    style={[styles.addBtn, { backgroundColor: colors.primary }]}
+                  >
+                    <Plus size={15} color="#FFFFFF" />
+                    <Text style={styles.addBtnText}>{t.addExpense}</Text>
+                  </Pressable>
+                )}
+                {expenses.map((ex) => (
+                  <View
+                    key={ex._id}
+                    style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  >
+                    <View style={styles.cardTop}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+                          {ex.title}
+                        </Text>
+                        <Text style={{ color: colors.muted, fontSize: 11 }}>
+                          {ex.category} · {ex.platform} · {formatShortDate(ex.expenseDate)}
+                        </Text>
+                      </View>
+                      <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 14 }}>
+                        -{formatINR(ex.amount)}
+                      </Text>
+                    </View>
+                    {canEditWorkspace && (
+                      <Pressable
+                        onPress={async () => {
+                          await apiRequest(`/api/expenses/${ex._id}`, { method: 'DELETE' });
+                          loadAll(true);
+                        }}
+                        style={{ alignSelf: 'flex-end' }}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                        <Trash2 size={15} color={colors.danger} />
+                      </Pressable>
                     )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                  </View>
+                ))}
+              </>
+            )}
+
+            {subTab === 'suppliers' && (
+              <>
+                {suppliers.map((sup) => (
+                  <Pressable
+                    key={sup.supplierKey}
+                    onPress={() => setActiveSupplier(sup)}
+                    style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  >
+                    <View style={styles.cardTop}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
+                          {sup.supplierName}
+                        </Text>
+                        <Text style={{ color: colors.muted, fontSize: 11 }}>
+                          {t.totalPurchases}: {formatINR(sup.totalPurchases)} · {t.totalPaid}:{' '}
+                          {formatINR(sup.totalPaid)}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text
+                          style={{
+                            color: sup.balanceDue > 0 ? colors.danger : colors.success,
+                            fontWeight: '800',
+                            fontSize: 15,
+                          }}
+                        >
+                          {formatINR(sup.balanceDue)}
+                        </Text>
+                        <Text style={{ color: colors.muted, fontSize: 10 }}>{t.balanceDue}</Text>
+                      </View>
+                    </View>
+                  </Pressable>
+                ))}
+              </>
+            )}
+          </>
         )}
-      </BottomSheet>
-    </div>
+      </ScrollView>
+
+      {/* Add Expense Modal */}
+      <NativeSheetModal
+        visible={expenseOpen}
+        onClose={() => setExpenseOpen(false)}
+        title={t.addExpense}
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={expTitle}
+            onChangeText={setExpTitle}
+            placeholder="Title (e.g. Meesho Ads)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.rowTwo}>
+            <TextInput
+              value={expCategory}
+              onChangeText={setExpCategory}
+              placeholder="Category"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              value={expPlatform}
+              onChangeText={setExpPlatform}
+              placeholder="Platform"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <View style={styles.rowTwo}>
+            <TextInput
+              keyboardType="numeric"
+              value={expAmount}
+              onChangeText={setExpAmount}
+              placeholder="Amount ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={expGstItc}
+              onChangeText={setExpGstItc}
+              placeholder="GST ITC ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <TextInput
+            value={expMode}
+            onChangeText={setExpMode}
+            placeholder="Payment Mode (UPI / Bank / Cash)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Pressable
+            onPress={handleSaveExpense}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.addBtnText}>{t.save}</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+
+      {/* Add Settlement Modal */}
+      <NativeSheetModal
+        visible={settleOpen}
+        onClose={() => setSettleOpen(false)}
+        title={t.addSettlement}
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={settlePlatform}
+            onChangeText={setSettlePlatform}
+            placeholder="Platform (Meesho / Flipkart / Amazon)"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <TextInput
+            value={settleRef}
+            onChangeText={setSettleRef}
+            placeholder="UTR / NEFT Reference"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <View style={styles.rowTwo}>
+            <TextInput
+              keyboardType="numeric"
+              value={settleAmount}
+              onChangeText={setSettleAmount}
+              placeholder="Bank Credited ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+            <TextInput
+              keyboardType="numeric"
+              value={settleTds}
+              onChangeText={setSettleTds}
+              placeholder="TDS ₹"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+            />
+          </View>
+          <TextInput
+            keyboardType="numeric"
+            value={settleAds}
+            onChangeText={setSettleAds}
+            placeholder="Ads / Penalty Deduction ₹"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          {unsettledOrders.length > 0 && (
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '600' }}>
+                Link Unsettled Orders ({unsettledOrders.length})
+              </Text>
+              {unsettledOrders.slice(0, 6).map((ord) => {
+                const checked = selectedOrderIds.includes(ord._id);
+                return (
+                  <Pressable
+                    key={ord._id}
+                    onPress={() =>
+                      setSelectedOrderIds((prev) =>
+                        prev.includes(ord._id)
+                          ? prev.filter((x) => x !== ord._id)
+                          : [...prev, ord._id]
+                      )
+                    }
+                    style={[styles.unsettledRow, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                  >
+                    {checked ? (
+                      <CheckSquare size={16} color={colors.primary} />
+                    ) : (
+                      <Square size={16} color={colors.muted} />
+                    )}
+                    <Text style={{ flex: 1, color: colors.text, fontSize: 12 }}>
+                      #{ord.orderNumber} ({ord.platform})
+                    </Text>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
+                      {formatINR(ord.financials.expectedSettlement)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+          <Pressable
+            onPress={handleSaveSettlement}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.addBtnText}>Reconcile Payout</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+
+      {/* Bulk Settlement CSV Modal */}
+      <NativeSheetModal
+        visible={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        title="Bulk Settlement CSV"
+        subtitle="Format: settlementRef,totalAmount,tds,adsDeduction"
+      >
+        <View style={{ gap: 10 }}>
+          <TextInput
+            value={bulkPlatform}
+            onChangeText={setBulkPlatform}
+            placeholder="Platform"
+            placeholderTextColor={colors.muted}
+            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <TextInput
+            multiline
+            numberOfLines={4}
+            value={bulkCsv}
+            onChangeText={setBulkCsv}
+            style={[styles.textArea, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+          />
+          <Pressable
+            onPress={handleBulkSettlement}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.addBtnText}>Import Payouts</Text>
+          </Pressable>
+        </View>
+      </NativeSheetModal>
+
+      {/* Supplier Khata Detail & Payment Modal */}
+      <NativeSheetModal
+        visible={!!activeSupplier}
+        onClose={() => setActiveSupplier(null)}
+        title={activeSupplier?.supplierName || 'Supplier'}
+        subtitle={`Balance Due: ${formatINR(activeSupplier?.balanceDue)}`}
+      >
+        {activeSupplier && (
+          <View style={{ gap: 10 }}>
+            {canEditWorkspace && (
+              <>
+                <TextInput
+                  keyboardType="numeric"
+                  value={payAmount}
+                  onChangeText={setPayAmount}
+                  placeholder="Payment Amount ₹"
+                  placeholderTextColor={colors.muted}
+                  style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                />
+                <View style={styles.rowTwo}>
+                  <TextInput
+                    value={payMode}
+                    onChangeText={setPayMode}
+                    placeholder="Mode (UPI / Bank / Cash)"
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                  />
+                  <TextInput
+                    value={payRef}
+                    onChangeText={setPayRef}
+                    placeholder="UTR / Cheque #"
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                  />
+                </View>
+                <Pressable
+                  onPress={handleRecordSupplierPayment}
+                  style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={styles.addBtnText}>{t.recordPayment}</Text>
+                </Pressable>
+              </>
+            )}
+
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13, marginTop: 6 }}>
+              Ledger Entries
+            </Text>
+            {activeSupplier.ledger.slice(0, 10).map((entry) => (
+              <View
+                key={entry.id}
+                style={[styles.unsettledRow, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
+                    {entry.title}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 10 }}>
+                    {entry.entryType.toUpperCase()} · {formatShortDate(entry.date)}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    color: entry.entryType === 'payment' ? colors.success : colors.danger,
+                    fontWeight: '700',
+                    fontSize: 12,
+                  }}
+                >
+                  {formatINR(entry.amount)}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </NativeSheetModal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  subTabBar: { flexDirection: 'row', borderBottomWidth: 1 },
+  subTabBtn: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  container: { padding: 14, paddingBottom: 30, gap: 10 },
+  kpiGrid: { flexDirection: 'row', gap: 10 },
+  kpiCard: { flex: 1, borderRadius: 16, borderWidth: 1, padding: 14, gap: 4 },
+  actionRow: { flexDirection: 'row', gap: 8 },
+  addBtn: {
+    height: 44,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+  },
+  addBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  outlineBtn: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+  },
+  card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 8 },
+  cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  input: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13,
+  },
+  textArea: {
+    minHeight: 90,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  rowTwo: { flexDirection: 'row', gap: 8 },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unsettledRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+});
