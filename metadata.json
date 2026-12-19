@@ -1,0 +1,6 @@
+{
+  "name": "NestStyle",
+  "description": "Mobile-first garment seller manager for Meesho, Flipkart, Amazon, and offline Indian retail with live inventory, dispatch, return QC, bank settlements, and GST reporting.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "NestStyle",
+    "slug": "neststyle-seller-manager",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "in.neststyle.seller",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan garment SKU barcodes and return QR labels."
+      }
+    },
+    "android": {
+      "package": "in.neststyle.seller",
+      "permissions": ["android.permission.CAMERA"]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow NestStyle to scan garment SKU barcodes and return labels."
+        }
+      ]
+    ]
+  }
+}
