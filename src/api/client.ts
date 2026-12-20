@@ -4,6 +4,15 @@ import * as Sharing from 'expo-sharing';
 
 export const API_BASE_URL = 'https://neststyle.vercel.app';
 
+function buildHttpsUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const fullUrl = `${API_BASE_URL}${normalizedPath}`;
+  if (!fullUrl.startsWith('https://')) {
+    throw new ApiError('Insecure network request blocked: HTTPS is required.', 0);
+  }
+  return fullUrl;
+}
+
 const TOKEN_KEY = 'neststyle_jwt_token';
 const WORKSPACE_KEY = 'neststyle_workspace_id';
 const THEME_KEY = 'neststyle_theme_pref';
@@ -104,7 +113,7 @@ export async function apiRequest<T>(
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE_URL}${path}`, {
+    res = await fetch(buildHttpsUrl(path), {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -134,7 +143,7 @@ export async function downloadAndShareFile(
   if (token) headers.Authorization = `Bearer ${token}`;
   if (ws) headers['X-Workspace-Id'] = ws;
 
-  const res = await fetch(`${API_BASE_URL}${path}`, { headers });
+  const res = await fetch(buildHttpsUrl(path), { headers });
   if (!res.ok) {
     const errJson = await res.json().catch(() => null);
     throw new ApiError(extractFriendlyError(errJson, res.status), res.status);
