@@ -2,6 +2,7 @@
   "expo": {
     "name": "NestStyle",
     "slug": "neststyle",
+    "owner": "solankianil2003",
     "scheme": "neststyle",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -65,6 +66,11 @@
         }
       ],
       "./plugins/withAndroidSecurity"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "b05eea24-132a-44d9-a5bf-b2112b084c74"
+      }
+    }
   }
 }
