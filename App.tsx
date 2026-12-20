@@ -1,26 +1,17 @@
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { NavigationContainer, type NavigationContainerRef } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import {
-  Boxes,
-  CreditCard,
-  Home,
-  Menu,
-  Moon,
-  QrCode,
-  RotateCcw,
-  ShoppingBag,
-  Sun,
-} from 'lucide-react-native';
+import { Boxes, CreditCard, Home, Menu, ShoppingBag } from 'lucide-react-native';
 import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
 import { DailyDispatchModal } from './src/components/DailyDispatchModal';
+import { TopHeaderBar, type AppRouteTarget } from './src/components/TopHeaderBar';
 import { AppProvider, useApp } from './src/context/AppContext';
 import { AuthScreen } from './src/screens/AuthScreen';
-import { BankScreen } from './src/screens/BankScreen';
+import { BankScreen, type FinanceInnerTab } from './src/screens/BankScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { MoreScreen } from './src/screens/MoreScreen';
 import { OrdersScreen } from './src/screens/OrdersScreen';
@@ -30,25 +21,32 @@ import { StockScreen } from './src/screens/StockScreen';
 const Tab = createBottomTabNavigator();
 
 function RootNavigator() {
-  const {
-    token,
-    authLoading,
-    theme,
-    colors,
-    toggleTheme,
-    toast,
-    triggerGlobalRefresh,
-    t,
-  } = useApp();
+  const { token, authLoading, theme, colors, toast, triggerGlobalRefresh, t } = useApp();
 
   const navRef = useRef<NavigationContainerRef<Record<string, undefined>>>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [returnQcOpen, setReturnQcOpen] = useState(false);
   const [stepperState, setStepperState] = useState<{
     open: boolean;
     mode: 'dispatch' | 'return';
   }>({ open: false, mode: 'dispatch' });
+
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [focusedHoldId, setFocusedHoldId] = useState<string | null>(null);
+  const [openAddLotSignal, setOpenAddLotSignal] = useState(0);
+  const [financeTabTarget, setFinanceTabTarget] = useState<FinanceInnerTab | undefined>(undefined);
+
+  const navigateTarget = (target: AppRouteTarget, options?: { productId?: string }) => {
+    if (target === 'ReturnQC') {
+      setReturnQcOpen(true);
+      return;
+    }
+    setReturnQcOpen(false);
+    if (options?.productId) {
+      setFocusedProductId(options.productId);
+    }
+    navRef.current?.navigate(target);
+  };
 
   if (authLoading) {
     return (
@@ -66,136 +64,131 @@ function RootNavigator() {
         <AuthScreen />
       ) : (
         <>
-          <NavigationContainer ref={navRef}>
-            <Tab.Navigator
-              screenOptions={{
-                headerStyle: { backgroundColor: colors.card },
-                headerTitleStyle: { fontWeight: '800', fontSize: 17 },
-                headerTintColor: colors.text,
-                tabBarStyle: {
-                  backgroundColor: colors.card,
-                  borderTopColor: colors.border,
-                  height: 62,
-                  paddingBottom: 6,
-                  paddingTop: 4,
-                },
-                tabBarActiveTintColor: colors.primary,
-                tabBarInactiveTintColor: colors.muted,
-                headerRight: () => (
-                  <View style={styles.headerRight}>
-                    <Pressable onPress={() => setScannerOpen(true)} hitSlop={8} style={styles.headerBtn}>
-                      <QrCode size={18} color={colors.text} />
-                    </Pressable>
-                    <Pressable onPress={toggleTheme} hitSlop={8} style={styles.headerBtn}>
-                      {theme === 'dark' ? (
-                        <Sun size={18} color="#FBBF24" />
-                      ) : (
-                        <Moon size={18} color={colors.text} />
-                      )}
-                    </Pressable>
-                  </View>
-                ),
-              }}
-            >
-              <Tab.Screen
-                name="HomeTab"
-                options={{
-                  title: t.tabHome,
-                  tabBarLabel: t.tabHome,
-                  tabBarIcon: ({ color, size }) => <Home color={color} size={size} />,
+          <TopHeaderBar
+            title={returnQcOpen ? t.returnQc : undefined}
+            showBack={returnQcOpen}
+            onBack={() => setReturnQcOpen(false)}
+            onOpenScanner={() => setScannerOpen(true)}
+            onNavigate={navigateTarget}
+          />
+
+          {returnQcOpen ? (
+            <ReturnsScreen
+              onOpenDailyReturn={() => setStepperState({ open: true, mode: 'return' })}
+              focusedHoldId={focusedHoldId}
+              onClearFocus={() => setFocusedHoldId(null)}
+            />
+          ) : (
+            <NavigationContainer ref={navRef}>
+              <Tab.Navigator
+                screenOptions={{
+                  headerShown: false,
+                  tabBarStyle: {
+                    backgroundColor: colors.card,
+                    borderTopColor: colors.border,
+                    height: 62,
+                    paddingBottom: 6,
+                    paddingTop: 4,
+                  },
+                  tabBarActiveTintColor: colors.primary,
+                  tabBarInactiveTintColor: colors.muted,
                 }}
               >
-                {() => (
-                  <HomeScreen
-                    onOpenScanner={() => setScannerOpen(true)}
-                    onOpenDispatch={() => setStepperState({ open: true, mode: 'dispatch' })}
-                    onOpenReturn={() => setStepperState({ open: true, mode: 'return' })}
-                  />
-                )}
-              </Tab.Screen>
+                <Tab.Screen
+                  name="DashboardTab"
+                  options={{
+                    tabBarLabel: t.tabDashboard,
+                    tabBarIcon: ({ color, size }) => <Home color={color} size={size} />,
+                  }}
+                >
+                  {() => (
+                    <HomeScreen
+                      onOpenDispatch={() => setStepperState({ open: true, mode: 'dispatch' })}
+                      onNavigateInventory={(opts) => {
+                        if (opts?.openAddLot) setOpenAddLotSignal((s) => s + 1);
+                        navRef.current?.navigate('InventoryTab');
+                      }}
+                      onNavigateOrders={() => navRef.current?.navigate('OrdersTab')}
+                      onNavigateReturns={() => setReturnQcOpen(true)}
+                      onNavigateFinance={(opts) => {
+                        if (opts?.tab) setFinanceTabTarget(opts.tab);
+                        navRef.current?.navigate('FinanceTab');
+                      }}
+                    />
+                  )}
+                </Tab.Screen>
 
-              <Tab.Screen
-                name="StockTab"
-                options={{
-                  title: t.tabStock,
-                  tabBarLabel: t.tabStock,
-                  tabBarIcon: ({ color, size }) => <Boxes color={color} size={size} />,
-                }}
-              >
-                {() => (
-                  <StockScreen
-                    onOpenScanner={() => setScannerOpen(true)}
-                    focusedProductId={focusedProductId}
-                    onClearFocus={() => setFocusedProductId(null)}
-                  />
-                )}
-              </Tab.Screen>
+                <Tab.Screen
+                  name="InventoryTab"
+                  options={{
+                    tabBarLabel: t.tabInventory,
+                    tabBarIcon: ({ color, size }) => <Boxes color={color} size={size} />,
+                  }}
+                >
+                  {() => (
+                    <StockScreen
+                      focusedProductId={focusedProductId}
+                      onClearFocus={() => setFocusedProductId(null)}
+                      openAddLotSignal={openAddLotSignal}
+                    />
+                  )}
+                </Tab.Screen>
 
-              <Tab.Screen
-                name="OrdersTab"
-                options={{
-                  title: t.tabOrders,
-                  tabBarLabel: t.tabOrders,
-                  tabBarIcon: ({ color, size }) => <ShoppingBag color={color} size={size} />,
-                }}
-              >
-                {() => (
-                  <OrdersScreen
-                    onOpenDailyDispatch={() => setStepperState({ open: true, mode: 'dispatch' })}
-                  />
-                )}
-              </Tab.Screen>
+                <Tab.Screen
+                  name="OrdersTab"
+                  options={{
+                    tabBarLabel: t.tabOrders,
+                    tabBarIcon: ({ color, size }) => <ShoppingBag color={color} size={size} />,
+                  }}
+                >
+                  {() => (
+                    <OrdersScreen
+                      onOpenDailyDispatch={() => setStepperState({ open: true, mode: 'dispatch' })}
+                      onOpenDailyReturn={() => setStepperState({ open: true, mode: 'return' })}
+                      onOpenReturnQc={() => setReturnQcOpen(true)}
+                    />
+                  )}
+                </Tab.Screen>
 
-              <Tab.Screen
-                name="ReturnsTab"
-                options={{
-                  title: t.tabReturns,
-                  tabBarLabel: t.tabReturns,
-                  tabBarIcon: ({ color, size }) => <RotateCcw color={color} size={size} />,
-                }}
-              >
-                {() => (
-                  <ReturnsScreen
-                    onOpenScanner={() => setScannerOpen(true)}
-                    onOpenDailyReturn={() => setStepperState({ open: true, mode: 'return' })}
-                    focusedHoldId={focusedHoldId}
-                    onClearFocus={() => setFocusedHoldId(null)}
-                  />
-                )}
-              </Tab.Screen>
+                <Tab.Screen
+                  name="FinanceTab"
+                  options={{
+                    tabBarLabel: t.tabFinance,
+                    tabBarIcon: ({ color, size }) => <CreditCard color={color} size={size} />,
+                  }}
+                >
+                  {() => (
+                    <BankScreen
+                      initialTab={financeTabTarget}
+                      onConsumeInitialTab={() => setFinanceTabTarget(undefined)}
+                    />
+                  )}
+                </Tab.Screen>
 
-              <Tab.Screen
-                name="BankTab"
-                component={BankScreen}
-                options={{
-                  title: t.tabBank,
-                  tabBarLabel: t.tabBank,
-                  tabBarIcon: ({ color, size }) => <CreditCard color={color} size={size} />,
-                }}
-              />
-
-              <Tab.Screen
-                name="MoreTab"
-                component={MoreScreen}
-                options={{
-                  title: t.tabMore,
-                  tabBarLabel: t.tabMore,
-                  tabBarIcon: ({ color, size }) => <Menu color={color} size={size} />,
-                }}
-              />
-            </Tab.Navigator>
-          </NavigationContainer>
+                <Tab.Screen
+                  name="MoreTab"
+                  options={{
+                    tabBarLabel: t.tabMore,
+                    tabBarIcon: ({ color, size }) => <Menu color={color} size={size} />,
+                  }}
+                >
+                  {() => <MoreScreen onOpenReturnQc={() => setReturnQcOpen(true)} />}
+                </Tab.Screen>
+              </Tab.Navigator>
+            </NavigationContainer>
+          )}
 
           <BarcodeScannerModal
             visible={scannerOpen}
             onClose={() => setScannerOpen(false)}
             onSelectProduct={(prod) => {
+              setReturnQcOpen(false);
               setFocusedProductId(prod._id);
-              navRef.current?.navigate('StockTab');
+              navRef.current?.navigate('InventoryTab');
             }}
             onSelectReturnHold={(hold) => {
               setFocusedHoldId(hold._id);
-              navRef.current?.navigate('ReturnsTab');
+              setReturnQcOpen(true);
             }}
           />
 
@@ -244,8 +237,6 @@ export default function App() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 14 },
-  headerBtn: { padding: 4 },
   toast: {
     position: 'absolute',
     bottom: 78,

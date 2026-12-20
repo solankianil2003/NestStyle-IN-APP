@@ -1,16 +1,32 @@
-export type PlatformType = 'Meesho' | 'Flipkart' | 'Amazon' | 'Offline' | 'Offline/Other' | 'All';
+export type PlatformType = 'Meesho' | 'Flipkart' | 'Amazon' | 'Offline/Other' | 'Offline' | 'All';
 
 export type OrderStatus =
+  | 'Packed/Dispatched'
+  | 'Delivered'
+  | 'RTO (Courier Return)'
+  | 'Customer Return'
+  | 'Pending'
+  | 'Cancelled'
   | 'Dispatched'
   | 'In Transit'
-  | 'Delivered'
-  | 'Customer Return'
-  | 'RTO'
-  | 'Cancelled';
+  | 'RTO';
 
 export type ReturnHoldStatus = 'Pending QC' | 'Needs Wash' | 'Restocked' | 'Damaged';
 
-export type LanguageCode = 'en' | 'hinglish' | 'hi' | 'ta' | 'kn';
+export type LanguageCode =
+  | 'en'
+  | 'hinglish'
+  | 'hi'
+  | 'gu'
+  | 'mr'
+  | 'kn'
+  | 'ta'
+  | 'te'
+  | 'bn'
+  | 'pa'
+  | 'ml';
+
+export type WorkspaceRole = 'owner' | 'partner-edit' | 'partner-read';
 
 export interface BufferSettings {
   packagingCostPerOrder?: number;
@@ -38,7 +54,8 @@ export interface SharedWorkspace {
   businessName?: string;
   brandName?: string;
   email?: string;
-  role: 'viewer' | 'editor' | 'manager' | 'owner';
+  role: WorkspaceRole;
+  permission?: 'read' | 'edit';
   canEdit?: boolean;
   status?: string;
 }
@@ -47,7 +64,7 @@ export interface AuthResponse {
   token: string;
   user: UserProfile;
   workspaceUser?: UserProfile;
-  workspaceRole: string;
+  workspaceRole: WorkspaceRole;
   canEditWorkspace: boolean;
   sharedWorkspaces: SharedWorkspace[];
 }
@@ -120,9 +137,25 @@ export interface ProductPerformance {
   estimatedProfit: number;
 }
 
+export interface DashboardAlerts {
+  lowStockPackaging?: number;
+  lowStockProducts?: number;
+  returnQcHoldQty?: number;
+  pendingReceivable?: number;
+  unsettledDeliveredCount?: number;
+}
+
 export interface DashboardOverview {
   period: string;
   metrics: DashboardMetrics;
+  alerts?: DashboardAlerts;
+  calculatorDefaults?: BufferSettings;
+  setupChecklist?: {
+    hasPackaging?: boolean;
+    hasProducts?: boolean;
+    hasOrders?: boolean;
+    hasSettlements?: boolean;
+  };
   platformPerformance: PlatformPerformance[];
   productPerformance: ProductPerformance[];
   trendSeries?: Array<{
@@ -130,6 +163,8 @@ export interface DashboardOverview {
     ordersCount: number;
     dispatchedUnits: number;
     bankReceived?: number;
+    profit?: number;
+    netProfit?: number;
   }>;
 }
 
@@ -205,6 +240,7 @@ export interface Product {
   hsnCode?: string;
   gstPct?: number;
   supplierName?: string;
+  purchaseDate?: string;
   extraTagPackingCost?: number;
   imageUrl?: string;
   variants: ProductVariant[];
@@ -221,6 +257,7 @@ export interface StockMovement {
   _id: string;
   itemType: string;
   itemName: string;
+  color?: string;
   skuOrCategory: string;
   changeType: string;
   productId?: string;
@@ -250,6 +287,7 @@ export interface PackingRecipe {
   _id: string;
   platform: string;
   name: string;
+  isDefaultForPlatform?: boolean;
   items: Array<{
     packagingItem: PackagingItem | string;
     quantityPerOrder: number;
@@ -265,6 +303,7 @@ export interface OrderItem {
   size: string;
   quantity: number;
   unitCostAtSale: number;
+  imageUrl?: string;
 }
 
 export interface Order {
@@ -364,8 +403,8 @@ export interface SettlementsResponse {
 export interface SupplierLedgerEntry {
   id: string;
   rawId: string;
-  source: string;
-  entryType: 'bill' | 'payment';
+  source: 'expense' | 'khata' | string;
+  entryType: 'bill' | 'payment' | 'opening_due';
   title: string;
   category?: string;
   amount: number;
@@ -393,13 +432,14 @@ export interface WorkspacePartner {
   _id: string;
   partnerEmail: string;
   partnerName?: string;
-  role: 'viewer' | 'editor' | 'manager';
+  permission?: 'read' | 'edit';
+  role?: string;
   status?: string;
   createdAt?: string;
 }
 
 export interface WorkspaceSummary {
-  workspaceRole: string;
+  workspaceRole: WorkspaceRole;
   canEditWorkspace: boolean;
   partners: WorkspacePartner[];
   sharedWithMe: SharedWorkspace[];

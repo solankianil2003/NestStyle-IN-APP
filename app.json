@@ -18,7 +18,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.neststyle.seller",
       "infoPlist": {
-        "NSCameraUsageDescription": "Scan garment SKU barcodes and return QR labels."
+        "NSCameraUsageDescription": "Scan garment SKU barcodes and return QR labels.",
+        "NSPhotoLibraryUsageDescription": "Select garment photos for your product catalog and catalog image enhancer."
       }
     },
     "android": {
@@ -47,6 +48,14 @@
         {
           "cameraPermission": "Allow NestStyle to scan garment SKU barcodes and return labels.",
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow NestStyle to select garment photos for your catalog.",
+          "cameraPermission": "Allow NestStyle to take garment product photos.",
+          "microphonePermission": false
         }
       ],
       [

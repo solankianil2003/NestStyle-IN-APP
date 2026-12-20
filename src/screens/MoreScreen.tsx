@@ -1,231 +1,339 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system';
 import {
-  AlertTriangle,
-  DatabaseBackup,
+  BookOpen,
+  Building2,
+  ChevronRight,
+  Download,
   KeyRound,
   LogOut,
-  Moon,
-  Store,
-  Sun,
+  RotateCcw,
+  Settings,
+  ShieldAlert,
   Trash2,
+  Upload,
   Users,
 } from 'lucide-react-native';
 import { apiRequest, shareJsonFile } from '../api/client';
-import { NativeSheetModal } from '../components/NativeSheetModal';
 import { useApp } from '../context/AppContext';
 import { LANGUAGE_LABELS } from '../i18n/translations';
-import type { LanguageCode, WorkspaceSummary } from '../types/api';
+import type { DashboardOverview, LanguageCode, WorkspaceSummary } from '../types/api';
+import { formatINR } from '../utils/format';
 
-export function MoreScreen() {
+interface Props {
+  onOpenReturnQc: () => void;
+}
+
+type MoreView = 'hub' | 'settings' | 'guide';
+
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
+export function MoreScreen({ onOpenReturnQc }: Props) {
   const {
+    colors,
+    theme,
+    toggleTheme,
+    language,
+    setLanguage,
     user,
-    workspaceRole,
+    workspaceUser,
     canEditWorkspace,
-    sharedWorkspaces,
     activeWorkspaceId,
     switchWorkspace,
     refreshMe,
     logout,
-    theme,
-    colors,
-    toggleTheme,
-    language,
-    setLanguage,
     showToast,
+    refreshSignal,
     triggerGlobalRefresh,
     t,
   } = useApp();
 
-  const [summary, setSummary] = useState<WorkspaceSummary | null>(null);
+  const [view, setView] = useState<MoreView>('hub');
+  const [returnQcHoldQty, setReturnQcHoldQty] = useState(0);
+  const [wsSummary, setWsSummary] = useState<WorkspaceSummary | null>(null);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [partnersOpen, setPartnersOpen] = useState(false);
-  const [backupOpen, setBackupOpen] = useState(false);
+  // Business Profile & Buffers
+  const [ownerName, setOwnerName] = useState(user?.name || '');
+  const [bizName, setBizName] = useState(user?.businessName || '');
+  const [brand, setBrand] = useState(user?.brandName || '');
+  const [gstin, setGstin] = useState(user?.gstNumber || '');
+  const [bufPack, setBufPack] = useState(
+    String(user?.defaultBufferSettings?.packagingCostPerOrder ?? 8)
+  );
+  const [bufReturnPct, setBufReturnPct] = useState(
+    String(user?.defaultBufferSettings?.returnBufferPct ?? 12)
+  );
+  const [bufMarginPct, setBufMarginPct] = useState(
+    String(user?.defaultBufferSettings?.targetMarginPct ?? 20)
+  );
 
-  // Profile form
-  const [name, setName] = useState(user?.name || '');
-  const [businessName, setBusinessName] = useState(user?.businessName || '');
-  const [brandName, setBrandName] = useState(user?.brandName || '');
-  const [gstNumber, setGstNumber] = useState(user?.gstNumber || '');
-
-  // Password & PIN
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [recoveryPin, setRecoveryPin] = useState('');
-
-  // Partner invite
+  // Partner Sharing
   const [partnerEmail, setPartnerEmail] = useState('');
-  const [partnerRole, setPartnerRole] = useState<'viewer' | 'editor' | 'manager'>('viewer');
+  const [partnerPerm, setPartnerPerm] = useState<'read' | 'edit'>('read');
 
-  // Restore JSON
-  const [restoreJson, setRestoreJson] = useState('');
+  // Restore Backup State
+  const [backupJson, setBackupJson] = useState<Record<string, unknown> | null>(null);
+  const [backupPreview, setBackupPreview] = useState<Record<string, number> | null>(null);
+  const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [applyProfileSettings, setApplyProfileSettings] = useState(false);
 
-  const loadSummary = useCallback(async () => {
+  // Security & Danger Zone
+  const [curPass, setCurPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [pinCurPass, setPinCurPass] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [resetPass, setResetPass] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
+
+  const loadSummary = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const res = await apiRequest<WorkspaceSummary>('/api/workspace/summary');
-      setSummary(res);
-    } catch {
-      // ignore
+      const [ov, ws] = await Promise.all([
+        apiRequest<DashboardOverview>('/api/dashboard/overview?period=30d').catch(() => null),
+        apiRequest<WorkspaceSummary>('/api/workspace/summary').catch(() => null),
+      ]);
+      if (ov?.metrics) setReturnQcHoldQty(ov.metrics.returnQcHoldQty || 0);
+      if (ws) setWsSummary(ws);
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     loadSummary();
-  }, [loadSummary, activeWorkspaceId]);
+  }, [loadSummary, activeWorkspaceId, refreshSignal]);
 
   useEffect(() => {
-    setName(user?.name || '');
-    setBusinessName(user?.businessName || '');
-    setBrandName(user?.brandName || '');
-    setGstNumber(user?.gstNumber || '');
+    setOwnerName(user?.name || '');
+    setBizName(user?.businessName || '');
+    setBrand(user?.brandName || '');
+    setGstin(user?.gstNumber || '');
+    setBufPack(String(user?.defaultBufferSettings?.packagingCostPerOrder ?? 8));
+    setBufReturnPct(String(user?.defaultBufferSettings?.returnBufferPct ?? 12));
+    setBufMarginPct(String(user?.defaultBufferSettings?.targetMarginPct ?? 20));
   }, [user]);
 
+  const simulatorPrice = useMemo(() => {
+    const base = 160;
+    const pack = Math.max(0, Number(bufPack) || 0);
+    const retPct = Math.min(70, Math.max(0, Number(bufReturnPct) || 0));
+    const margin = Math.min(60, Math.max(0, Number(bufMarginPct) || 0));
+    const deliveredShare = Math.max(0.2, 1 - retPct / 100);
+    const unitCost = base + pack + ((retPct / 100) * (pack + 50)) / deliveredShare;
+    const recPrice = Math.ceil(unitCost / Math.max(0.15, 1 - 0.05 - margin / 100));
+    return {
+      recPrice,
+      profit: Math.round(recPrice - unitCost - recPrice * 0.0476),
+    };
+  }, [bufPack, bufReturnPct, bufMarginPct]);
+
   const handleSaveProfile = async () => {
+    const cleanGst = gstin.trim().toUpperCase();
+    if (cleanGst && !GSTIN_REGEX.test(cleanGst)) {
+      showToast('Invalid 15-character GSTIN format.', 'error');
+      return;
+    }
     try {
       await apiRequest('/api/auth/profile', {
         method: 'PUT',
         body: {
-          name: name.trim(),
-          businessName: businessName.trim(),
-          brandName: brandName.trim(),
-          gstNumber: gstNumber.trim().toUpperCase(),
+          name: ownerName.trim(),
+          businessName: bizName.trim(),
+          brandName: brand.trim(),
+          gstNumber: cleanGst,
+          defaultBufferSettings: {
+            packagingCostPerOrder: Math.max(0, Number(bufPack) || 0),
+            returnBufferPct: Math.max(0, Number(bufReturnPct) || 0),
+            targetMarginPct: Math.max(0, Number(bufMarginPct) || 0),
+          },
         },
       });
       await refreshMe();
-      showToast('Shop profile updated', 'success');
-      setProfileOpen(false);
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleChangePassword = async () => {
-    try {
-      await apiRequest('/api/auth/change-password', {
-        method: 'PUT',
-        body: { currentPassword, newPassword },
-      });
-      showToast('Password updated', 'success');
-      setCurrentPassword('');
-      setNewPassword('');
-    } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleUpdatePin = async () => {
-    try {
-      await apiRequest('/api/auth/recovery-pin', {
-        method: 'PUT',
-        body: { recoveryPin },
-      });
-      showToast('Recovery PIN saved', 'success');
-      setRecoveryPin('');
+      showToast('Profile & buffer defaults saved', 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
   const handleInvitePartner = async () => {
-    if (!partnerEmail.trim()) return;
+    if (!partnerEmail.trim()) {
+      showToast('Enter partner email address.', 'error');
+      return;
+    }
     try {
       await apiRequest('/api/workspace/partners', {
         method: 'POST',
-        body: { email: partnerEmail.trim(), role: partnerRole },
+        body: {
+          partnerEmail: partnerEmail.trim(),
+          permission: partnerPerm,
+        },
       });
-      showToast('Partner access granted', 'success');
       setPartnerEmail('');
-      await loadSummary();
+      showToast('Partner added to workspace', 'success');
+      await loadSummary(true);
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleRemovePartner = async (id: string) => {
+  const handleExportBackup = async () => {
     try {
-      await apiRequest(`/api/workspace/partners/${id}`, { method: 'DELETE' });
-      showToast('Partner removed', 'success');
-      await loadSummary();
+      const backup = await apiRequest<Record<string, unknown>>('/api/workspace/backup');
+      await shareJsonFile(`neststyle-backup-${Date.now()}.json`, backup);
+      showToast('Workspace JSON backup ready', 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
-  const handleLeaveShop = async (ownerId: string) => {
+  const handlePickBackup = async () => {
     try {
-      await apiRequest(`/api/workspace/leave/${ownerId}`, { method: 'DELETE' });
-      if (activeWorkspaceId === ownerId) {
-        await switchWorkspace(null);
-      }
-      await refreshMe();
-      await loadSummary();
-      showToast('Left shared shop', 'success');
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets[0]?.uri) return;
+      const raw = await FileSystem.readAsStringAsync(res.assets[0].uri);
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      setBackupJson(parsed);
+      const dataObj = (parsed.data as Record<string, unknown>) || parsed;
+      setBackupPreview({
+        products: Array.isArray(dataObj.products) ? dataObj.products.length : 0,
+        orders: Array.isArray(dataObj.orders) ? dataObj.orders.length : 0,
+        expenses: Array.isArray(dataObj.expenses) ? dataObj.expenses.length : 0,
+        settlements: Array.isArray(dataObj.settlements) ? dataObj.settlements.length : 0,
+      });
+      showToast('Backup file loaded for preview', 'success');
     } catch (err) {
-      showToast((err as Error).message, 'error');
-    }
-  };
-
-  const handleDownloadBackup = async () => {
-    try {
-      const data = await apiRequest<unknown>('/api/workspace/backup');
-      await shareJsonFile(
-        `neststyle-backup-${new Date().toISOString().slice(0, 10)}.json`,
-        data
-      );
-      showToast('Backup JSON ready to share/save', 'success');
-    } catch (err) {
-      showToast((err as Error).message, 'error');
+      showToast((err as Error).message || 'Invalid JSON backup file', 'error');
     }
   };
 
   const handleRestoreBackup = async () => {
+    if (!backupJson) return;
     try {
-      const parsed = JSON.parse(restoreJson);
-      await apiRequest('/api/workspace/restore', { method: 'POST', body: parsed });
-      showToast('Workspace restored', 'success');
-      setBackupOpen(false);
+      await apiRequest('/api/workspace/restore', {
+        method: 'POST',
+        body: {
+          mode: restoreMode,
+          applyProfileSettings,
+          backup: backupJson,
+          data: (backupJson.data as Record<string, unknown>) || backupJson,
+        },
+      });
+      showToast('Workspace restored from backup', 'success');
+      setBackupJson(null);
+      setBackupPreview(null);
       triggerGlobalRefresh();
+      await loadSummary(true);
     } catch (err) {
-      showToast((err as Error).message || 'Invalid JSON backup', 'error');
+      showToast((err as Error).message, 'error');
     }
   };
 
-  const handleResetWorkspace = () => {
-    Alert.alert(
-      'Reset Workspace Data',
-      'This deletes all stock, orders, expenses, and payouts in your shop. Continue?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Reset',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await apiRequest('/api/auth/reset-workspace', { method: 'POST' });
-              showToast('Workspace reset complete', 'success');
-              await loadSummary();
-              triggerGlobalRefresh();
-            } catch (err) {
-              showToast((err as Error).message, 'error');
-            }
-          },
-        },
-      ]
-    );
+  const handleChangePassword = async () => {
+    if (!curPass || newPass.length < 8) {
+      showToast('Current password & new password (min 8 chars) required.', 'error');
+      return;
+    }
+    try {
+      await apiRequest('/api/auth/change-password', {
+        method: 'POST',
+        body: { currentPassword: curPass, newPassword: newPass },
+      });
+      setCurPass('');
+      setNewPass('');
+      showToast('Password changed successfully', 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
   };
+
+  const handleSetRecoveryPin = async () => {
+    const p = newPin.trim();
+    if (!pinCurPass || p.length < 4 || p.length > 8) {
+      showToast('Enter current password and 4-8 character Recovery PIN.', 'error');
+      return;
+    }
+    try {
+      await apiRequest('/api/auth/recovery-pin', {
+        method: 'POST',
+        body: { currentPassword: pinCurPass, recoveryPin: p },
+      });
+      setPinCurPass('');
+      setNewPin('');
+      showToast('Recovery PIN updated', 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const handleWorkspaceReset = async () => {
+    if (!resetPass || resetConfirm.trim() !== 'RESET') {
+      showToast('Enter password and type RESET to confirm workspace wipe.', 'error');
+      return;
+    }
+    try {
+      await apiRequest('/api/workspace/reset', {
+        method: 'POST',
+        body: { password: resetPass, confirmation: 'RESET' },
+      });
+      setResetPass('');
+      setResetConfirm('');
+      showToast('Workspace data reset cleanly', 'success');
+      triggerGlobalRefresh();
+      await loadSummary(true);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  };
+
+  const GUIDE_STEPS = [
+    {
+      title: 'Step 1: Setup Packaging & Kits',
+      desc: 'Load the Garment Starter Kit in Inventory → Packaging and auto-create platform packing recipes for Meesho, Flipkart, Amazon & Offline.',
+    },
+    {
+      title: 'Step 2: Add Designs & Receiving Lots',
+      desc: 'Create Color × Size matrix designs with HSN, GST % and cost price, then receive wholesale lots (+ Lot) & optionally auto-log supplier bills.',
+    },
+    {
+      title: 'Step 3: Check Calculator & Meesho Studio',
+      desc: 'Use Dashboard → Listing Price Calculator + 12-Style Catalog Studio to ensure your listing price covers returns, RTO/DTO buffers & GST.',
+    },
+    {
+      title: 'Step 4: Log Daily Dispatches',
+      desc: 'Use Orders → Log Daily Orders once per evening per platform with your packing kit & size quantities; stock deducts cleanly per variant.',
+    },
+    {
+      title: 'Step 5: Inspect Returns in Return QC',
+      desc: 'Route RTO / Customer Returns into Pending QC or Needs Wash, split damaged vs good pieces, and only restock sellable units.',
+    },
+    {
+      title: 'Step 6: Reconcile Bank Payouts & Supplier Khata',
+      desc: 'Match UTR payouts against unsettled delivered orders in Finance → Settlements, log daily overheads, and track supplier dues in Khata.',
+    },
+    {
+      title: 'Step 7: Download Monthly CA & GST Reports',
+      desc: 'Export GSTR-1 / ITC / TDS summary CSV or CA PDF statement every month from Finance → GST & CA Summary.',
+    },
+  ];
 
   return (
     <ScrollView
@@ -236,455 +344,494 @@ export function MoreScreen() {
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            loadSummary();
+            loadSummary(true);
           }}
           tintColor={colors.primary}
         />
       }
     >
-      {/* Account Summary */}
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={styles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>
-              {user?.businessName || user?.name}
-            </Text>
-            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-              {user?.email} · Role: {workspaceRole}
-              {!canEditWorkspace ? ` · ${t.readOnlyMode}` : ''}
-            </Text>
-          </View>
-          {summary && (
-            <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
-              {summary.recordCounts.totalRecords} records
-            </Text>
-          )}
-        </View>
-      </View>
-
-      {/* Theme & 5 Languages */}
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t.appearance}</Text>
-
-        <View style={styles.rowBetween}>
-          <Text style={{ color: colors.text, fontSize: 13 }}>Theme Mode</Text>
-          <Pressable
-            onPress={toggleTheme}
-            style={[styles.themeBtn, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-          >
-            {theme === 'dark' ? (
-              <>
-                <Moon size={15} color="#818CF8" />
-                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Dark</Text>
-              </>
-            ) : (
-              <>
-                <Sun size={15} color="#F59E0B" />
-                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Light</Text>
-              </>
-            )}
-          </Pressable>
-        </View>
-
-        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '600' }}>
-          App Language (5 Languages)
-        </Text>
-        <View style={styles.langGrid}>
-          {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => {
-            const active = language === code;
-            return (
-              <Pressable
-                key={code}
-                onPress={() => setLanguage(code)}
-                style={[
-                  styles.langBtn,
-                  {
-                    backgroundColor: active ? colors.primary : colors.cardAlt,
-                    borderColor: active ? colors.primary : colors.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: active ? '#FFFFFF' : colors.text,
-                    fontSize: 12,
-                    fontWeight: '700',
-                  }}
-                >
-                  {LANGUAGE_LABELS[code]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* Settings Menu */}
-      <View style={[styles.menuCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Pressable
-          onPress={() => setProfileOpen(true)}
-          style={[styles.menuRow, { borderBottomColor: colors.border }]}
-        >
-          <View style={styles.menuLeft}>
-            <KeyRound size={17} color={colors.primary} />
-            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
-              {t.profileSettings}
-            </Text>
-          </View>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>{user?.gstNumber || 'Edit'}</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setPartnersOpen(true)}
-          style={[styles.menuRow, { borderBottomColor: colors.border }]}
-        >
-          <View style={styles.menuLeft}>
-            <Users size={17} color={colors.primary} />
-            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
-              {t.partnersAccess}
-            </Text>
-          </View>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>
-            {(summary?.partners.length || 0) + sharedWorkspaces.length} linked
-          </Text>
-        </Pressable>
-
-        <Pressable onPress={() => setBackupOpen(true)} style={styles.menuRow}>
-          <View style={styles.menuLeft}>
-            <DatabaseBackup size={17} color={colors.primary} />
-            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
-              {t.backupRestore}
-            </Text>
-          </View>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>JSON</Text>
-        </Pressable>
-      </View>
-
-      {/* Sign Out */}
-      <Pressable
-        onPress={logout}
-        style={[styles.logoutBtn, { borderColor: colors.danger, backgroundColor: colors.dangerSoft }]}
-      >
-        <LogOut size={16} color={colors.danger} />
-        <Text style={{ color: colors.danger, fontSize: 14, fontWeight: '700' }}>{t.signOut}</Text>
-      </Pressable>
-
-      {/* Profile Modal */}
-      <NativeSheetModal
-        visible={profileOpen}
-        onClose={() => setProfileOpen(false)}
-        title={t.profileSettings}
-      >
-        <View style={{ gap: 10 }}>
-          <TextInput
-            value={name}
-            onChangeText={setName}
-            placeholder={t.name}
-            placeholderTextColor={colors.muted}
-            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-          />
-          <TextInput
-            value={businessName}
-            onChangeText={setBusinessName}
-            placeholder={t.businessName}
-            placeholderTextColor={colors.muted}
-            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-          />
-          <View style={styles.rowTwo}>
-            <TextInput
-              value={brandName}
-              onChangeText={setBrandName}
-              placeholder={t.brandName}
-              placeholderTextColor={colors.muted}
-              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-            />
-            <TextInput
-              value={gstNumber}
-              onChangeText={setGstNumber}
-              placeholder="GSTIN"
-              autoCapitalize="characters"
-              placeholderTextColor={colors.muted}
-              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-            />
-          </View>
-          <Pressable
-            onPress={handleSaveProfile}
-            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
-          >
-            <Text style={styles.primaryBtnText}>{t.save}</Text>
-          </Pressable>
-
-          <View style={[styles.divider, { backgroundColor: colors.border }]} />
-          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Change Password</Text>
-          <TextInput
-            secureTextEntry
-            value={currentPassword}
-            onChangeText={setCurrentPassword}
-            placeholder="Current Password"
-            placeholderTextColor={colors.muted}
-            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-          />
-          <TextInput
-            secureTextEntry
-            value={newPassword}
-            onChangeText={setNewPassword}
-            placeholder="New Password"
-            placeholderTextColor={colors.muted}
-            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-          />
-          <Pressable
-            onPress={handleChangePassword}
-            style={[styles.outlineBtn, { borderColor: colors.border }]}
-          >
-            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>Update Password</Text>
-          </Pressable>
-
-          <View style={[styles.divider, { backgroundColor: colors.border }]} />
-          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Recovery PIN</Text>
-          <View style={styles.rowTwo}>
-            <TextInput
-              keyboardType="numeric"
-              secureTextEntry
-              value={recoveryPin}
-              onChangeText={setRecoveryPin}
-              placeholder="4-6 digit PIN"
-              placeholderTextColor={colors.muted}
-              style={[styles.input, { flex: 1, color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-            />
+      {/* Top Sub-Navigation inside More */}
+      <View style={[styles.subNav, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {(
+          [
+            { key: 'hub', label: 'Menu Hub' },
+            { key: 'settings', label: t.settings },
+            { key: 'guide', label: t.sellerGuide },
+          ] as const
+        ).map((tab) => {
+          const active = view === tab.key;
+          return (
             <Pressable
-              onPress={handleUpdatePin}
-              style={[styles.primaryBtn, { paddingHorizontal: 18, backgroundColor: colors.primary }]}
+              key={tab.key}
+              onPress={() => setView(tab.key)}
+              style={[styles.subBtn, active && { backgroundColor: colors.primary }]}
             >
-              <Text style={styles.primaryBtnText}>Save PIN</Text>
+              <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '700' }}>
+                {tab.label}
+              </Text>
             </Pressable>
-          </View>
-        </View>
-      </NativeSheetModal>
+          );
+        })}
+      </View>
 
-      {/* Partners Modal */}
-      <NativeSheetModal
-        visible={partnersOpen}
-        onClose={() => setPartnersOpen(false)}
-        title={t.partnersAccess}
-      >
-        <View style={{ gap: 12 }}>
-          {canEditWorkspace && workspaceRole === 'owner' && (
-            <View style={{ gap: 8 }}>
+      {loading ? <ActivityIndicator color={colors.primary} style={{ marginVertical: 10 }} /> : null}
+
+      {/* VIEW 1: HUB */}
+      {view === 'hub' && (
+        <>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800' }}>
+              {workspaceUser?.businessName || user?.businessName || 'NestStyle Shop'}
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12 }}>
+              {user?.name} ({user?.email}) · Brand: {workspaceUser?.brandName || user?.brandName || '-'}
+            </Text>
+            {wsSummary?.recordCounts && (
+              <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700', marginTop: 4 }}>
+                {wsSummary.recordCounts.products} Designs · {wsSummary.recordCounts.orders} Orders ·{' '}
+                {wsSummary.recordCounts.totalRecords} Total Records
+              </Text>
+            )}
+          </View>
+
+          <Pressable
+            onPress={onOpenReturnQc}
+            style={[styles.hubRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+          >
+            <View style={[styles.hubIcon, { backgroundColor: colors.warningSoft }]}>
+              <RotateCcw size={18} color={colors.warning} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>{t.returnQc}</Text>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                Pending QC, Needs Wash, Damaged & Restocked
+              </Text>
+            </View>
+            <View style={[styles.countBadge, { backgroundColor: colors.warning }]}>
+              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>
+                {returnQcHoldQty}
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.muted} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setView('settings')}
+            style={[styles.hubRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+          >
+            <View style={[styles.hubIcon, { backgroundColor: colors.primarySoft }]}>
+              <Settings size={18} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>{t.settings}</Text>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                Business Profile, 11 Languages, Partners, JSON Backup & Security
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.muted} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setView('guide')}
+            style={[styles.hubRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+          >
+            <View style={[styles.hubIcon, { backgroundColor: colors.infoSoft }]}>
+              <BookOpen size={18} color={colors.info} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>{t.sellerGuide}</Text>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                7-Step Garment Workflow & View Mode Guide
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.muted} />
+          </Pressable>
+
+          <Pressable
+            onPress={() =>
+              Alert.alert(t.signOut, 'Sign out of NestStyle?', [
+                { text: t.cancel, style: 'cancel' },
+                { text: t.signOut, style: 'destructive', onPress: () => void logout() },
+              ])
+            }
+            style={[styles.logoutBtn, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}
+          >
+            <LogOut size={16} color={colors.danger} />
+            <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 14 }}>{t.signOut}</Text>
+          </Pressable>
+        </>
+      )}
+
+      {/* VIEW 2: SETTINGS */}
+      {view === 'settings' && (
+        <>
+          {/* 1. Business Profile & Buffers + Simulator */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.secTitle, { color: colors.text }]}>{t.profileBuffers}</Text>
+            <TextInput
+              value={ownerName}
+              onChangeText={setOwnerName}
+              placeholder="Owner Name"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+            />
+            <TextInput
+              value={bizName}
+              onChangeText={setBizName}
+              placeholder="Business Name"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+            />
+            <View style={styles.rowTwo}>
               <TextInput
-                keyboardType="email-address"
-                autoCapitalize="none"
-                value={partnerEmail}
-                onChangeText={setPartnerEmail}
-                placeholder="partner@email.com"
+                value={brand}
+                onChangeText={setBrand}
+                placeholder="Brand Name"
                 placeholderTextColor={colors.muted}
-                style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                style={[styles.input, { flex: 1, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
               />
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {(['viewer', 'editor', 'manager'] as const).map((r) => {
-                  const active = partnerRole === r;
-                  return (
+              <TextInput
+                value={gstin}
+                onChangeText={setGstin}
+                autoCapitalize="characters"
+                maxLength={15}
+                placeholder="GSTIN (15 char)"
+                placeholderTextColor={colors.muted}
+                style={[styles.input, { flex: 1, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+              />
+            </View>
+            <View style={styles.rowThree}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 10 }}>Pack ₹</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={bufPack}
+                  onChangeText={setBufPack}
+                  style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 10 }}>Return %</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={bufReturnPct}
+                  onChangeText={setBufReturnPct}
+                  style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 10 }}>Margin %</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={bufMarginPct}
+                  onChangeText={setBufMarginPct}
+                  style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+            </View>
+
+            <View style={[styles.simBox, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+              <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '800' }}>
+                Live Meesho Simulator (₹160 Garment): Rec Price {formatINR(simulatorPrice.recPrice)} · Est. Net +{formatINR(simulatorPrice.profit)}
+              </Text>
+            </View>
+
+            {canEditWorkspace && (
+              <Pressable onPress={handleSaveProfile} style={[styles.primaryBtn, { backgroundColor: colors.primary }]}>
+                <Text style={styles.primaryBtnText}>{t.save}</Text>
+              </Pressable>
+            )}
+          </View>
+
+          {/* 2. Appearance & 11 Languages */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.secTitle, { color: colors.text }]}>{t.appearanceLang}</Text>
+            <View style={styles.rowBetween}>
+              <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>
+                Dark Mode ({theme === 'dark' ? 'On' : 'Off'})
+              </Text>
+              <Switch value={theme === 'dark'} onValueChange={toggleTheme} />
+            </View>
+            <View style={styles.chipRow}>
+              {(Object.keys(LANGUAGE_LABELS) as LanguageCode[]).map((code) => (
+                <Pressable
+                  key={code}
+                  onPress={() => setLanguage(code)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: language === code ? colors.primary : colors.cardAlt,
+                      borderColor: language === code ? colors.primary : colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: language === code ? '#FFFFFF' : colors.text, fontSize: 11, fontWeight: '600' }}>
+                    {LANGUAGE_LABELS[code]}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+
+          {/* 3. Team & Partner Shops */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.secTitle, { color: colors.text }]}>{t.teamPartners}</Text>
+            {canEditWorkspace && !activeWorkspaceId && (
+              <>
+                <View style={styles.rowTwo}>
+                  <TextInput
+                    value={partnerEmail}
+                    onChangeText={setPartnerEmail}
+                    placeholder="Partner Email"
+                    autoCapitalize="none"
+                    keyboardType="email-address"
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, { flex: 1, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                </View>
+                <View style={styles.chipRow}>
+                  {(['read', 'edit'] as const).map((perm) => (
                     <Pressable
-                      key={r}
-                      onPress={() => setPartnerRole(r)}
+                      key={perm}
+                      onPress={() => setPartnerPerm(perm)}
                       style={[
-                        styles.langBtn,
+                        styles.chip,
                         {
-                          flex: 1,
-                          alignItems: 'center',
-                          backgroundColor: active ? colors.primary : colors.cardAlt,
-                          borderColor: active ? colors.primary : colors.border,
+                          backgroundColor: partnerPerm === perm ? colors.primary : colors.cardAlt,
+                          borderColor: partnerPerm === perm ? colors.primary : colors.border,
                         },
                       ]}
                     >
-                      <Text
-                        style={{
-                          color: active ? '#FFFFFF' : colors.text,
-                          fontSize: 12,
-                          fontWeight: '600',
-                          textTransform: 'capitalize',
-                        }}
-                      >
-                        {r}
+                      <Text style={{ color: partnerPerm === perm ? '#FFFFFF' : colors.text, fontSize: 11, fontWeight: '700' }}>
+                        {perm === 'read' ? 'Read-Only' : 'Can Edit'}
                       </Text>
                     </Pressable>
-                  );
-                })}
-              </View>
-              <Pressable
-                onPress={handleInvitePartner}
-                style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={styles.primaryBtnText}>Grant Partner Access</Text>
-              </Pressable>
-            </View>
-          )}
-
-          {summary && summary.partners.length > 0 && (
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
-                Partners on This Shop
-              </Text>
-              {summary.partners.map((p) => (
-                <View
-                  key={p._id}
-                  style={[styles.partnerRow, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
-                      {p.partnerName || p.partnerEmail}
-                    </Text>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>
-                      {p.partnerEmail} · {p.role}
-                    </Text>
-                  </View>
-                  <Pressable onPress={() => handleRemovePartner(p._id)}>
-                    <Trash2 size={16} color={colors.danger} />
+                  ))}
+                  <Pressable onPress={handleInvitePartner} style={[styles.chip, { backgroundColor: colors.success, borderColor: colors.success }]}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>+ Add Partner</Text>
                   </Pressable>
                 </View>
-              ))}
-            </View>
-          )}
+              </>
+            )}
 
-          <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
-            Shared Shops Available
-          </Text>
-          <Pressable
-            onPress={() => {
-              switchWorkspace(null);
-              setPartnersOpen(false);
-            }}
-            style={[
-              styles.partnerRow,
-              {
-                borderColor: !activeWorkspaceId ? colors.primary : colors.border,
-                backgroundColor: !activeWorkspaceId ? colors.primarySoft : colors.cardAlt,
-              },
-            ]}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Store size={16} color={colors.primary} />
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
-                My Primary Shop
+            {(wsSummary?.partners || []).map((p) => (
+              <View key={p._id} style={[styles.itemRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>{p.partnerEmail}</Text>
+                  <Text style={{ color: colors.muted, fontSize: 10 }}>
+                    Access: {p.permission || p.role || 'read'}
+                  </Text>
+                </View>
+                {canEditWorkspace && !activeWorkspaceId && (
+                  <Pressable
+                    onPress={async () => {
+                      await apiRequest(`/api/workspace/partners/${p._id}`, { method: 'DELETE' });
+                      showToast('Partner removed', 'success');
+                      await loadSummary(true);
+                    }}
+                  >
+                    <Trash2 size={15} color={colors.danger} />
+                  </Pressable>
+                )}
+              </View>
+            ))}
+
+            {(wsSummary?.sharedWithMe || []).length > 0 && (
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginTop: 4 }}>
+                Shops Shared With Me
               </Text>
-            </View>
-            <Text style={{ color: colors.muted, fontSize: 11 }}>Owner</Text>
-          </Pressable>
-
-          {sharedWorkspaces.map((ws) => {
-            const active = activeWorkspaceId === ws.ownerId;
-            return (
-              <View
-                key={ws.ownerId}
+            )}
+            {(wsSummary?.sharedWithMe || []).map((sw) => (
+              <Pressable
+                key={sw.ownerId}
+                onPress={() => switchWorkspace(activeWorkspaceId === sw.ownerId ? null : sw.ownerId)}
                 style={[
-                  styles.partnerRow,
+                  styles.itemRow,
                   {
-                    borderColor: active ? colors.primary : colors.border,
-                    backgroundColor: active ? colors.primarySoft : colors.cardAlt,
+                    backgroundColor: activeWorkspaceId === sw.ownerId ? colors.primarySoft : colors.cardAlt,
+                    borderColor: activeWorkspaceId === sw.ownerId ? colors.primary : colors.border,
                   },
                 ]}
               >
-                <Pressable
-                  onPress={() => {
-                    switchWorkspace(ws.ownerId);
-                    setPartnersOpen(false);
-                  }}
-                  style={{ flex: 1 }}
-                >
-                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
-                    {ws.businessName || ws.ownerName || ws.email}
+                <Building2 size={15} color={colors.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                    {sw.businessName || sw.brandName || sw.email}
                   </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>Role: {ws.role}</Text>
+                  <Text style={{ color: colors.muted, fontSize: 10 }}>{sw.role}</Text>
+                </View>
+                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                  {activeWorkspaceId === sw.ownerId ? 'Active (Tap Back)' : 'Switch'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {/* 4. Backup & Restore JSON */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.secTitle, { color: colors.text }]}>{t.backupRestore}</Text>
+            <View style={styles.rowTwo}>
+              <Pressable onPress={handleExportBackup} style={[styles.secAction, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+                <Download size={14} color={colors.primary} />
+                <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Export JSON</Text>
+              </Pressable>
+              {canEditWorkspace && (
+                <Pressable onPress={handlePickBackup} style={[styles.secAction, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+                  <Upload size={14} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Pick JSON</Text>
                 </Pressable>
-                <Pressable onPress={() => handleLeaveShop(ws.ownerId)}>
-                  <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700' }}>Leave</Text>
+              )}
+            </View>
+
+            {backupPreview && (
+              <View style={[styles.itemRow, { flexDirection: 'column', alignItems: 'stretch', backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                  Preview: {backupPreview.products} Products · {backupPreview.orders} Orders · {backupPreview.expenses} Expenses · {backupPreview.settlements} Settlements
+                </Text>
+                <View style={styles.chipRow}>
+                  {(['merge', 'replace'] as const).map((m) => (
+                    <Pressable
+                      key={m}
+                      onPress={() => setRestoreMode(m)}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: restoreMode === m ? colors.primary : colors.card,
+                          borderColor: restoreMode === m ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: restoreMode === m ? '#FFFFFF' : colors.text, fontSize: 11 }}>
+                        Mode: {m}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: colors.text, fontSize: 11 }}>Apply Profile Settings</Text>
+                  <Switch value={applyProfileSettings} onValueChange={setApplyProfileSettings} />
+                </View>
+                <Pressable onPress={handleRestoreBackup} style={[styles.primaryBtn, { backgroundColor: colors.success }]}>
+                  <Text style={styles.primaryBtnText}>Restore Backup Now</Text>
                 </Pressable>
               </View>
-            );
-          })}
-        </View>
-      </NativeSheetModal>
+            )}
+          </View>
 
-      {/* Backup & Restore Modal */}
-      <NativeSheetModal
-        visible={backupOpen}
-        onClose={() => setBackupOpen(false)}
-        title={t.backupRestore}
-      >
-        <View style={{ gap: 10 }}>
-          <Pressable
-            onPress={handleDownloadBackup}
-            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
-          >
-            <Text style={styles.primaryBtnText}>Share / Save Backup JSON</Text>
-          </Pressable>
+          {/* 5. Security & Danger Zone */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.secTitle, { color: colors.text }]}>{t.securityZone}</Text>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Change Password</Text>
+            <TextInput
+              secureTextEntry
+              value={curPass}
+              onChangeText={setCurPass}
+              placeholder="Current Password"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+            />
+            <TextInput
+              secureTextEntry
+              value={newPass}
+              onChangeText={setNewPass}
+              placeholder="New Password (min 8 chars)"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+            />
+            <Pressable onPress={handleChangePassword} style={[styles.primaryBtn, { backgroundColor: colors.primary }]}>
+              <Text style={styles.primaryBtnText}>Update Password</Text>
+            </Pressable>
 
-          {canEditWorkspace && (
-            <>
+            <View style={{ height: 6 }} />
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Set / Update Recovery PIN</Text>
+            <View style={styles.rowTwo}>
               <TextInput
-                multiline
-                numberOfLines={4}
-                value={restoreJson}
-                onChangeText={setRestoreJson}
-                placeholder="Paste backup JSON here..."
+                secureTextEntry
+                value={pinCurPass}
+                onChangeText={setPinCurPass}
+                placeholder="Password"
                 placeholderTextColor={colors.muted}
-                style={[styles.textArea, { color: colors.text, borderColor: colors.border, backgroundColor: colors.cardAlt }]}
+                style={[styles.input, { flex: 1, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
               />
-              <Pressable
-                onPress={handleRestoreBackup}
-                style={[styles.outlineBtn, { borderColor: colors.border }]}
-              >
-                <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
-                  Restore Workspace
-                </Text>
-              </Pressable>
+              <TextInput
+                value={newPin}
+                onChangeText={setNewPin}
+                maxLength={8}
+                placeholder="PIN (4-8)"
+                placeholderTextColor={colors.muted}
+                style={[styles.input, { width: 110, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+              />
+            </View>
+            <Pressable onPress={handleSetRecoveryPin} style={[styles.secAction, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
+              <KeyRound size={14} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Save Recovery PIN</Text>
+            </Pressable>
 
-              <Pressable
-                onPress={handleResetWorkspace}
-                style={[styles.logoutBtn, { borderColor: colors.danger, backgroundColor: colors.dangerSoft }]}
-              >
-                <AlertTriangle size={15} color={colors.danger} />
-                <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '700' }}>
-                  Reset Workspace Data
+            {canEditWorkspace && !activeWorkspaceId && (
+              <>
+                <View style={{ height: 8 }} />
+                <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>
+                  Danger Zone: Reset Workspace Data
                 </Text>
-              </Pressable>
-            </>
-          )}
+                <View style={styles.rowTwo}>
+                  <TextInput
+                    secureTextEntry
+                    value={resetPass}
+                    onChangeText={setResetPass}
+                    placeholder="Password"
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, { flex: 1, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                  <TextInput
+                    value={resetConfirm}
+                    onChangeText={setResetConfirm}
+                    placeholder="Type RESET"
+                    autoCapitalize="characters"
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, { width: 115, backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                </View>
+                <Pressable onPress={handleWorkspaceReset} style={[styles.primaryBtn, { backgroundColor: colors.danger }]}>
+                  <Text style={styles.primaryBtnText}>Reset Entire Shop Data</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        </>
+      )}
+
+      {/* VIEW 3: SELLER GUIDE */}
+      {view === 'guide' && (
+        <View style={{ gap: 10 }}>
+          <View style={[styles.card, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+            <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 15 }}>
+              7-Step Daily Seller Operating Playbook
+            </Text>
+            <Text style={{ color: colors.text, fontSize: 12 }}>
+              Built for Indian garment brands selling on Meesho, Flipkart, Amazon & Offline wholesale. Use Simple View for daily speed or Detailed View for GST, ITC & TDS reconciliation.
+            </Text>
+          </View>
+          {GUIDE_STEPS.map((st) => (
+            <View key={st.title} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>{st.title}</Text>
+              <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18 }}>{st.desc}</Text>
+            </View>
+          ))}
         </View>
-      </NativeSheetModal>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 14, paddingBottom: 32, gap: 12 },
-  card: { borderRadius: 18, borderWidth: 1, padding: 14, gap: 10 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
-  themeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  langBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  menuCard: { borderRadius: 18, borderWidth: 1, overflow: 'hidden' },
-  menuRow: {
-    minHeight: 54,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-  },
-  menuLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  container: { padding: 14, paddingBottom: 34, gap: 10 },
+  subNav: { flexDirection: 'row', padding: 4, borderRadius: 12, borderWidth: 1, gap: 4 },
+  subBtn: { flex: 1, height: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  card: { padding: 14, borderRadius: 16, borderWidth: 1, gap: 8 },
+  secTitle: { fontSize: 15, fontWeight: '800' },
+  hubRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, borderWidth: 1 },
+  hubIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  countBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 99 },
   logoutBtn: {
     height: 48,
     borderRadius: 14,
@@ -693,45 +840,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    marginTop: 6,
   },
-  input: {
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    fontSize: 13,
-  },
-  textArea: {
-    minHeight: 90,
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 12,
-    fontSize: 12,
-    textAlignVertical: 'top',
-  },
-  rowTwo: { flexDirection: 'row', gap: 8 },
-  primaryBtn: {
-    height: 46,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  outlineBtn: {
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  divider: { height: 1, marginVertical: 4 },
-  partnerRow: {
-    padding: 12,
-    borderRadius: 12,
+  input: { height: 42, borderRadius: 11, borderWidth: 1, paddingHorizontal: 12, fontSize: 13 },
+  rowTwo: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  rowThree: { flexDirection: 'row', gap: 8 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  simBox: { padding: 10, borderRadius: 11, borderWidth: 1 },
+  primaryBtn: { height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  secAction: {
+    flex: 1,
+    height: 42,
+    borderRadius: 11,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1 },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
+    padding: 10,
+    borderRadius: 11,
+    borderWidth: 1,
   },
 });

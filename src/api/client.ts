@@ -17,13 +17,16 @@ const TOKEN_KEY = 'neststyle_jwt_token';
 const WORKSPACE_KEY = 'neststyle_workspace_id';
 const THEME_KEY = 'neststyle_theme_pref';
 const LANG_KEY = 'neststyle_lang_pref';
+const DASHBOARD_VIEW_KEY = 'neststyle_dashboard_view';
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status = 500) {
+  code?: string;
+  constructor(message: string, status = 500, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -68,16 +71,37 @@ export async function setStoredLanguage(lang: string): Promise<void> {
   await SecureStore.setItemAsync(LANG_KEY, lang).catch(() => undefined);
 }
 
-function extractFriendlyError(data: unknown, fallbackStatus: number): string {
+export async function getStoredDashboardView(): Promise<'simple' | 'detailed'> {
+  const val = await SecureStore.getItemAsync(DASHBOARD_VIEW_KEY).catch(() => null);
+  return val === 'detailed' ? 'detailed' : 'simple';
+}
+
+export async function setStoredDashboardView(mode: 'simple' | 'detailed'): Promise<void> {
+  await SecureStore.setItemAsync(DASHBOARD_VIEW_KEY, mode).catch(() => undefined);
+}
+
+function extractErrorDetails(
+  data: unknown,
+  fallbackStatus: number
+): { message: string; code?: string } {
+  let code: string | undefined;
   if (data && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
-    if (typeof obj.error === 'string' && obj.error.trim()) return obj.error;
-    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+    if (typeof obj.code === 'string') code = obj.code;
+    if (typeof obj.error === 'string' && obj.error.trim()) return { message: obj.error, code };
+    if (typeof obj.message === 'string' && obj.message.trim()) return { message: obj.message, code };
   }
-  if (fallbackStatus === 401) return 'Session expired. Please sign in again.';
-  if (fallbackStatus === 403) return 'Read-only access: you cannot modify this shared shop.';
-  if (fallbackStatus === 404) return 'Requested record was not found.';
-  return `Request failed (${fallbackStatus}). Please try again.`;
+  if (fallbackStatus === 401) return { message: 'Session expired. Please sign in again.', code };
+  if (fallbackStatus === 403) {
+    return { message: 'Read-only access: you cannot modify this shared shop.', code };
+  }
+  if (fallbackStatus === 404) return { message: 'Requested record was not found.', code };
+  return { message: `Request failed (${fallbackStatus}). Please try again.`, code };
+}
+
+let workspaceRevokedListener: (() => void) | null = null;
+export function registerWorkspaceRevokedHandler(fn: (() => void) | null): void {
+  workspaceRevokedListener = fn;
 }
 
 export async function apiRequest<T>(
@@ -127,7 +151,16 @@ export async function apiRequest<T>(
   const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => null);
 
   if (!res.ok) {
-    throw new ApiError(extractFriendlyError(data, res.status), res.status);
+    const { message, code } = extractErrorDetails(data, res.status);
+    if (
+      (res.status === 401 || res.status === 403) &&
+      (code === 'WORKSPACE_ACCESS_REVOKED' ||
+        message.toUpperCase().includes('WORKSPACE_ACCESS_REVOKED'))
+    ) {
+      await setWorkspaceId(null);
+      workspaceRevokedListener?.();
+    }
+    throw new ApiError(message, res.status, code);
   }
 
   return data as T;
@@ -146,7 +179,8 @@ export async function downloadAndShareFile(
   const res = await fetch(buildHttpsUrl(path), { headers });
   if (!res.ok) {
     const errJson = await res.json().catch(() => null);
-    throw new ApiError(extractFriendlyError(errJson, res.status), res.status);
+    const { message, code } = extractErrorDetails(errJson, res.status);
+    throw new ApiError(message, res.status, code);
   }
 
   const content = await res.text();

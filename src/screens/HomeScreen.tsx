@@ -1,35 +1,45 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import {
-  ArrowLeftRight,
+  AlertTriangle,
+  ArrowRight,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
   Download,
-  FileSpreadsheet,
+  IndianRupee,
   Layers,
-  PackageCheck,
-  QrCode,
-  RotateCcw,
+  Package,
+  Plus,
+  ShoppingBag,
+  Sparkles,
   TrendingUp,
-  Wallet,
 } from 'lucide-react-native';
 import { apiRequest, downloadAndShareFile } from '../api/client';
-import { NativeSheetModal } from '../components/NativeSheetModal';
+import { MeeshoStrategyModal, type MeeshoCalcSnapshot } from '../components/MeeshoStrategyModal';
 import { useApp } from '../context/AppContext';
 import { getPlatformAccent } from '../theme/colors';
-import type { DashboardOverview, GstSummary } from '../types/api';
-import { currentMonthKey, formatINR, formatMonthLabel } from '../utils/format';
+import type { DashboardOverview, Product } from '../types/api';
+import { formatINR } from '../utils/format';
 
 interface Props {
-  onOpenScanner: () => void;
   onOpenDispatch: () => void;
-  onOpenReturn: () => void;
+  onNavigateInventory: (opts?: { openAddLot?: boolean }) => void;
+  onNavigateOrders: () => void;
+  onNavigateReturns: () => void;
+  onNavigateFinance: (opts?: { tab?: 'settlements' | 'gst' }) => void;
 }
 
 const PERIODS = [
@@ -39,39 +49,77 @@ const PERIODS = [
   { key: 'all', label: 'All' },
 ] as const;
 
-export function HomeScreen({ onOpenScanner, onOpenDispatch, onOpenReturn }: Props) {
+const MEESHO_SLABS = {
+  '0-250g': { tight: 48, loose: 65, rto: 0, dto: 135 },
+  '250-500g': { tight: 61, loose: 79, rto: 0, dto: 155 },
+  '500g-1kg': { tight: 86, loose: 105, rto: 0, dto: 185 },
+} as const;
+
+export function HomeScreen({
+  onOpenDispatch,
+  onNavigateInventory,
+  onNavigateOrders,
+  onNavigateReturns,
+  onNavigateFinance,
+}: Props) {
   const {
     colors,
-    workspaceUser,
     canEditWorkspace,
-    sharedWorkspaces,
+    dashboardViewMode,
+    setDashboardViewMode,
     activeWorkspaceId,
-    switchWorkspace,
-    showToast,
     refreshSignal,
+    showToast,
     t,
   } = useApp();
 
   const [period, setPeriod] = useState<'7d' | '30d' | '90d' | 'all'>('30d');
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(true);
 
-  const [gstVisible, setGstVisible] = useState(false);
-  const [gstLoading, setGstLoading] = useState(false);
-  const [gstMonth, setGstMonth] = useState(currentMonthKey());
-  const [gstData, setGstData] = useState<GstSummary | null>(null);
+  // Listing Price & Margin Calculator state
+  const [calcPlatform, setCalcPlatform] = useState<'Meesho' | 'Flipkart' | 'Amazon'>('Meesho');
+  const [calcVariantKey, setCalcVariantKey] = useState<string>('custom');
+  const [baseCostInput, setBaseCostInput] = useState('160');
+  const [extraTagInput, setExtraTagInput] = useState('6');
+  const [packCostInput, setPackCostInput] = useState('8');
+  const [targetMarginInput, setTargetMarginInput] = useState('20');
+  const [gstPctInput, setGstPctInput] = useState('5');
+  const [rtoPctInput, setRtoPctInput] = useState('12');
+  const [dtoPctInput, setDtoPctInput] = useState('8');
 
-  const [shopVisible, setShopVisible] = useState(false);
+  // Meesho-specific vs Flipkart/Amazon fees
+  const [shipDeducted, setShipDeducted] = useState(false);
+  const [weightSlab, setWeightSlab] = useState<'0-250g' | '250-500g' | '500g-1kg'>('0-250g');
+  const [imageMode, setImageMode] = useState<'tight' | 'loose'>('tight');
+  const [commissionPctInput, setCommissionPctInput] = useState('0');
+  const [closingFeeInput, setClosingFeeInput] = useState('0');
+  const [fixedShipFeeInput, setFixedShipFeeInput] = useState('65');
+  const [reverseReturnFeeInput, setReverseReturnFeeInput] = useState('135');
 
-  const loadOverview = useCallback(
+  const [strategyOpen, setStrategyOpen] = useState(false);
+
+  const loadData = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await apiRequest<DashboardOverview>(
-          `/api/dashboard/overview?period=${period}`
-        );
-        setOverview(res);
+        const [ov, pRes] = await Promise.all([
+          apiRequest<DashboardOverview>(`/api/dashboard/overview?period=${period}`),
+          apiRequest<{ products: Product[] }>('/api/products').catch(() => ({ products: [] })),
+        ]);
+        setOverview(ov);
+        setProducts(pRes.products || []);
+        if (ov.calculatorDefaults) {
+          if (ov.calculatorDefaults.packagingCostPerOrder !== undefined) {
+            setPackCostInput(String(ov.calculatorDefaults.packagingCostPerOrder));
+          }
+          if (ov.calculatorDefaults.targetMarginPct !== undefined) {
+            setTargetMarginInput(String(ov.calculatorDefaults.targetMarginPct));
+          }
+        }
       } catch (err) {
         showToast((err as Error).message, 'error');
       } finally {
@@ -83,41 +131,174 @@ export function HomeScreen({ onOpenScanner, onOpenDispatch, onOpenReturn }: Prop
   );
 
   useEffect(() => {
-    loadOverview();
-  }, [loadOverview, activeWorkspaceId, refreshSignal]);
+    loadData();
+  }, [loadData, activeWorkspaceId, refreshSignal]);
 
-  const loadGst = useCallback(
-    async (month: string) => {
-      setGstLoading(true);
-      try {
-        const data = await apiRequest<GstSummary>(`/api/dashboard/gst-summary?month=${month}`);
-        setGstData(data);
-      } catch (err) {
-        showToast((err as Error).message, 'error');
-      } finally {
-        setGstLoading(false);
-      }
-    },
-    [showToast]
-  );
-
-  const handleOpenGst = () => {
-    setGstVisible(true);
-    loadGst(gstMonth);
+  const selectCalcPlatform = (plat: 'Meesho' | 'Flipkart' | 'Amazon') => {
+    setCalcPlatform(plat);
+    if (plat === 'Meesho') {
+      setCommissionPctInput('0');
+      setClosingFeeInput('0');
+      setShipDeducted(false);
+      setReverseReturnFeeInput(String(MEESHO_SLABS[weightSlab].dto));
+    } else if (plat === 'Flipkart') {
+      setCommissionPctInput('0');
+      setClosingFeeInput('18');
+      setShipDeducted(true);
+      setFixedShipFeeInput('65');
+      setReverseReturnFeeInput('120');
+    } else {
+      setCommissionPctInput('15');
+      setClosingFeeInput('20');
+      setShipDeducted(true);
+      setFixedShipFeeInput('65');
+      setReverseReturnFeeInput('140');
+    }
   };
 
-  const handleExportCsv = async (type: 'orders' | 'products' | 'expenses' | 'settlements') => {
+  const selectVariantPreset = (key: string) => {
+    setCalcVariantKey(key);
+    if (key === 'custom') return;
+    const [pid, vid] = key.split(':');
+    const prod = products.find((p) => p._id === pid);
+    const v = prod?.variants.find((item) => item._id === vid);
+    if (prod && v) {
+      setBaseCostInput(String(v.costPrice || 0));
+      setExtraTagInput(String(prod.extraTagPackingCost || 0));
+      setGstPctInput(String(prod.gstPct ?? 5));
+    }
+  };
+
+  const calcResult = useMemo(() => {
+    const baseCost = Math.max(0, Number(baseCostInput) || 0);
+    const extraTagCost = Math.max(0, Number(extraTagInput) || 0);
+    const packCost = Math.max(0, Number(packCostInput) || 0);
+    const targetMarginPct = Math.min(70, Math.max(0, Number(targetMarginInput) || 0));
+    const gstPct = Math.max(0, Number(gstPctInput) || 0);
+    const rtoPct = Math.min(80, Math.max(0, Number(rtoPctInput) || 0));
+    const dtoPct = Math.min(80, Math.max(0, Number(dtoPctInput) || 0));
+
+    const slab = MEESHO_SLABS[weightSlab];
+    const meeshoShip = shipDeducted ? slab[imageMode] : 0;
+    const fixedShipFee =
+      calcPlatform === 'Meesho'
+        ? meeshoShip
+        : shipDeducted
+        ? Math.max(0, Number(fixedShipFeeInput) || 0)
+        : 0;
+
+    const commissionPct = Math.max(0, Number(commissionPctInput) || 0);
+    const closingFee = Math.max(0, Number(closingFeeInput) || 0);
+    const reverseReturnFee =
+      calcPlatform === 'Meesho'
+        ? slab.dto
+        : Math.max(0, Number(reverseReturnFeeInput) || 0);
+
+    const feeGst = 1.18;
+    const deliveredShare = Math.max(0.1, 1 - (rtoPct + dtoPct) / 100);
+    const rtoLossEach = packCost;
+    const dtoLossEach = fixedShipFee + reverseReturnFee + packCost * 0.5;
+    const avgReturnLoss =
+      ((rtoPct / 100) * rtoLossEach + (dtoPct / 100) * dtoLossEach) / deliveredShare;
+
+    const gstShare = gstPct / (100 + gstPct);
+    const feeShare = (commissionPct / 100) * feeGst;
+    const fixedFees = (fixedShipFee + closingFee) * feeGst;
+    const unitDirectCost = baseCost + extraTagCost + packCost + avgReturnLoss;
+
+    const denom = Math.max(0.1, 1 - feeShare - gstShare - targetMarginPct / 100);
+    const recommendedPrice = Math.ceil((unitDirectCost + fixedFees) / denom);
+    const gstOut = recommendedPrice * gstShare;
+    const netPayout = recommendedPrice - recommendedPrice * feeShare - fixedFees;
+    const netProfit = netPayout - (unitDirectCost + gstOut);
+    const breakEvenPrice = Math.ceil(
+      (unitDirectCost + fixedFees) / Math.max(0.1, 1 - feeShare - gstShare)
+    );
+
+    return {
+      baseCost,
+      extraTagCost,
+      packCost,
+      gstPct,
+      rtoPct,
+      dtoPct,
+      reverseReturnFee,
+      meeshoShipFee: slab[imageMode],
+      recommendedPrice,
+      breakEvenPrice,
+      netPayout: Math.round(netPayout),
+      netProfit: Math.round(netProfit),
+      netMarginPct: recommendedPrice > 0 ? Number(((netProfit / recommendedPrice) * 100).toFixed(1)) : 0,
+      avgReturnLoss: Math.round(avgReturnLoss),
+    };
+  }, [
+    baseCostInput,
+    extraTagInput,
+    packCostInput,
+    targetMarginInput,
+    gstPctInput,
+    rtoPctInput,
+    dtoPctInput,
+    calcPlatform,
+    weightSlab,
+    imageMode,
+    shipDeducted,
+    fixedShipFeeInput,
+    commissionPctInput,
+    closingFeeInput,
+    reverseReturnFeeInput,
+  ]);
+
+  const handleExport = async (
+    type: 'orders' | 'inventory' | 'packaging' | 'expenses' | 'settlements'
+  ) => {
     try {
       await downloadAndShareFile(`/api/dashboard/export/${type}`, `neststyle-${type}.csv`);
-      showToast(`${type.toUpperCase()} CSV ready`, 'success');
+      showToast(`${type.toUpperCase()} CSV exported`, 'success');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
   };
 
   const m = overview?.metrics;
-  const totalDisp = m?.totalDispatchedUnits || 0;
-  const deliveryRate = totalDisp > 0 ? Math.round(((m?.totalDeliveredUnits || 0) / totalDisp) * 100) : 0;
+  const alerts = overview?.alerts;
+  const checklist = overview?.setupChecklist;
+  const checklistDone = [
+    checklist?.hasPackaging,
+    checklist?.hasProducts,
+    checklist?.hasOrders,
+    checklist?.hasSettlements,
+  ].filter(Boolean).length;
+
+  const winners = (overview?.productPerformance || [])
+    .filter((p) => p.estimatedProfit > 0)
+    .sort((a, b) => b.estimatedProfit - a.estimatedProfit)
+    .slice(0, 4);
+
+  const highRto = (overview?.productPerformance || [])
+    .filter((p) => p.returnRatePct >= 20 && p.dispatchedUnits > 0)
+    .sort((a, b) => b.returnRatePct - a.returnRatePct)
+    .slice(0, 4);
+
+  const trend = (overview?.trendSeries || []).slice(-14);
+  const maxTrendVal = Math.max(
+    1,
+    ...trend.map((d) => Math.abs(d.profit ?? d.netProfit ?? d.bankReceived ?? d.dispatchedUnits ?? 0))
+  );
+
+  const strategySnap: MeeshoCalcSnapshot = {
+    baseCost: calcResult.baseCost,
+    packCost: calcResult.packCost,
+    extraTagCost: calcResult.extraTagCost,
+    recommendedPrice: calcResult.recommendedPrice,
+    netProfit: calcResult.netProfit,
+    netMarginPct: calcResult.netMarginPct,
+    rtoPct: calcResult.rtoPct,
+    dtoPct: calcResult.dtoPct,
+    gstPct: calcResult.gstPct,
+    reverseReturnFee: calcResult.reverseReturnFee,
+    meeshoShipFee: calcResult.meeshoShipFee,
+  };
 
   return (
     <ScrollView
@@ -128,87 +309,176 @@ export function HomeScreen({ onOpenScanner, onOpenDispatch, onOpenReturn }: Prop
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            loadOverview(true);
+            loadData(true);
           }}
           tintColor={colors.primary}
         />
       }
     >
-      {/* Hero Banner */}
-      <View style={[styles.hero, { backgroundColor: colors.primary }]}>
-        <View style={styles.heroTop}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.heroBrand}>
-              {workspaceUser?.brandName || 'NESTSTYLE SELLER'}
-            </Text>
-            <Text style={styles.heroTitle} numberOfLines={1}>
-              {workspaceUser?.businessName || workspaceUser?.name || 'My Shop'}
-            </Text>
-          </View>
-          <View style={styles.heroActions}>
-            {sharedWorkspaces.length > 0 && (
-              <Pressable onPress={() => setShopVisible(true)} style={styles.heroChip}>
-                <ArrowLeftRight size={14} color="#FFFFFF" />
-                <Text style={styles.heroChipText}>{t.switchShop}</Text>
-              </Pressable>
-            )}
-            <Pressable onPress={onOpenScanner} style={styles.heroChip}>
-              <QrCode size={15} color="#FFFFFF" />
-              <Text style={styles.heroChipText}>Scan</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <View style={styles.heroStats}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.heroStatLabel}>{t.netProfit}</Text>
-            <Text style={styles.heroBigNum}>{formatINR(m?.trueNetProfit)}</Text>
-            <Text style={styles.heroSub}>
-              {m?.totalDispatchedUnits ?? 0} dispatched · {m?.totalDeliveredUnits ?? 0} delivered ·{' '}
-              {deliveryRate}% rate
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {/* Period Filter */}
-      <View style={[styles.periodBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        {PERIODS.map((p) => {
-          const active = period === p.key;
-          return (
-            <Pressable
-              key={p.key}
-              onPress={() => setPeriod(p.key)}
-              style={[
-                styles.periodBtn,
-                active && { backgroundColor: colors.primary },
-              ]}
-            >
-              <Text
-                style={{
-                  color: active ? '#FFFFFF' : colors.muted,
-                  fontSize: 12,
-                  fontWeight: '700',
-                }}
+      {/* Mode + Period Header */}
+      <View style={styles.controlsRow}>
+        <View style={[styles.modeSwitch, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          {(['simple', 'detailed'] as const).map((mode) => {
+            const active = dashboardViewMode === mode;
+            return (
+              <Pressable
+                key={mode}
+                onPress={() => setDashboardViewMode(mode)}
+                style={[
+                  styles.modeBtn,
+                  active && { backgroundColor: colors.primary },
+                ]}
               >
-                {p.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+                <Text
+                  style={{
+                    color: active ? '#FFFFFF' : colors.muted,
+                    fontSize: 11,
+                    fontWeight: '700',
+                  }}
+                >
+                  {mode === 'simple' ? t.simpleView : t.detailedView}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={[styles.periodRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          {PERIODS.map((p) => {
+            const active = period === p.key;
+            return (
+              <Pressable
+                key={p.key}
+                onPress={() => setPeriod(p.key)}
+                style={[
+                  styles.periodBtn,
+                  active && { backgroundColor: colors.primarySoft },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? colors.primary : colors.muted,
+                    fontSize: 11,
+                    fontWeight: '700',
+                  }}
+                >
+                  {p.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
+
+      {/* Quick Actions Bar */}
+      {canEditWorkspace && (
+        <View style={styles.quickRow}>
+          <Pressable
+            onPress={onOpenDispatch}
+            style={[styles.quickBtn, { backgroundColor: colors.primary }]}
+          >
+            <Plus size={15} color="#FFFFFF" />
+            <Text style={styles.quickBtnText}>{t.logOrders}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => onNavigateInventory({ openAddLot: true })}
+            style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
+          >
+            <Layers size={15} color={colors.primary} />
+            <Text style={[styles.quickBtnTextDark, { color: colors.text }]}>{t.addLot}</Text>
+          </Pressable>
+          {dashboardViewMode === 'detailed' && (
+            <Pressable
+              onPress={() => onNavigateFinance({ tab: 'settlements' })}
+              style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
+            >
+              <IndianRupee size={15} color={colors.success} />
+              <Text style={[styles.quickBtnTextDark, { color: colors.text }]}>{t.recordPayout}</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       {loading && !overview ? (
-        <ActivityIndicator color={colors.primary} style={{ marginVertical: 24 }} />
+        <ActivityIndicator color={colors.primary} style={{ marginTop: 32 }} />
       ) : (
         <>
-          {/* 4 KPI Cards (2x2) */}
-          <View style={styles.kpiGrid}>
-            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.kpiHead}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.netProfit}</Text>
-                <TrendingUp size={15} color={colors.primary} />
+          {/* 4-Step Setup Checklist Card */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Pressable
+              onPress={() => setChecklistOpen((o) => !o)}
+              style={styles.cardHeader}
+            >
+              <View>
+                <Text style={[styles.cardTitle, { color: colors.text }]}>{t.setupChecklist}</Text>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>
+                  {checklistDone}/4 completed for accurate live P&L
+                </Text>
               </View>
+              {checklistOpen ? (
+                <ChevronUp size={18} color={colors.muted} />
+              ) : (
+                <ChevronDown size={18} color={colors.muted} />
+              )}
+            </Pressable>
+
+            {checklistOpen && (
+              <View style={{ gap: 6, marginTop: 6 }}>
+                {[
+                  {
+                    done: Boolean(checklist?.hasPackaging),
+                    label: '1. Packaging & Recipes',
+                    onPress: () => onNavigateInventory(),
+                  },
+                  {
+                    done: Boolean(checklist?.hasProducts),
+                    label: '2. First Product Design',
+                    onPress: () => onNavigateInventory({ openAddLot: true }),
+                  },
+                  {
+                    done: Boolean(checklist?.hasOrders),
+                    label: '3. Daily Dispatch',
+                    onPress: onNavigateOrders,
+                  },
+                  {
+                    done: Boolean(checklist?.hasSettlements),
+                    label: '4. Record Bank Payout',
+                    onPress: () => onNavigateFinance({ tab: 'settlements' }),
+                  },
+                ].map((stepItem) => (
+                  <Pressable
+                    key={stepItem.label}
+                    onPress={stepItem.onPress}
+                    style={[styles.checkRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
+                  >
+                    {stepItem.done ? (
+                      <CheckCircle2 size={16} color={colors.success} />
+                    ) : (
+                      <Circle size={16} color={colors.muted} />
+                    )}
+                    <Text
+                      style={{
+                        flex: 1,
+                        color: colors.text,
+                        fontSize: 12,
+                        fontWeight: '600',
+                        textDecorationLine: stepItem.done ? 'line-through' : 'none',
+                      }}
+                    >
+                      {stepItem.label}
+                    </Text>
+                    <ArrowRight size={14} color={colors.muted} />
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          </View>
+
+          {/* 4 Core KPI Cards */}
+          <View style={styles.kpiGrid}>
+            {/* Card 1: Real Net Profit */}
+            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.realNetProfit}</Text>
               <Text
                 style={[
                   styles.kpiVal,
@@ -218,449 +488,583 @@ export function HomeScreen({ onOpenScanner, onOpenDispatch, onOpenReturn }: Prop
                 {formatINR(m?.trueNetProfit)}
               </Text>
               <Text style={[styles.kpiSub, { color: colors.muted }]}>
-                Overheads {formatINR(m?.operatingOverheads)}
+                Order Profit {formatINR(m?.grossOrderProfit)} - Overheads {formatINR(m?.extraExpenses)}
               </Text>
             </View>
 
+            {/* Card 2: Bank Received */}
             <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.kpiHead}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.bankReceived}</Text>
-                <Wallet size={15} color={colors.success} />
-              </View>
+              <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.bankReceived}</Text>
               <Text style={[styles.kpiVal, { color: colors.text }]}>
                 {formatINR(m?.totalBankReceived)}
               </Text>
-              <Text style={[styles.kpiSub, { color: colors.muted }]}>
-                Sales {formatINR(m?.totalRevenue)}
+              <Text style={[styles.kpiSub, { color: colors.warning }]}>
+                Pending: {formatINR(m?.pendingReceivable)} ({m?.unsettledDeliveredCount || 0})
               </Text>
             </View>
 
+            {/* Card 3: Inventory Value */}
             <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.kpiHead}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.pendingPayout}</Text>
-                <FileSpreadsheet size={15} color={colors.warning} />
-              </View>
-              <Text style={[styles.kpiVal, { color: colors.warning }]}>
-                {formatINR(m?.pendingReceivable)}
-              </Text>
-              <Text style={[styles.kpiSub, { color: colors.muted }]}>
-                {m?.unsettledDeliveredCount ?? 0} unsettled
-              </Text>
-            </View>
-
-            <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.kpiHead}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.inventoryValue}</Text>
-                <Layers size={15} color={colors.info} />
-              </View>
+              <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.inventoryValue}</Text>
               <Text style={[styles.kpiVal, { color: colors.text }]}>
                 {formatINR(m?.totalInventoryValue)}
               </Text>
               <Text style={[styles.kpiSub, { color: colors.muted }]}>
-                {m?.garmentStockUnits ?? 0} pcs + pack
+                {m?.garmentStockUnits || 0} pcs · Pkg {formatINR(m?.packagingStockValue)}
               </Text>
             </View>
-          </View>
 
-          {/* Operational Summary */}
-          <View style={[styles.opsStrip, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.opsCell}>
-              <Text style={[styles.opsNum, { color: colors.text }]}>{m?.totalDispatchedUnits ?? 0}</Text>
-              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.dispatchedUnits}</Text>
-            </View>
-            <View style={styles.opsCell}>
-              <Text style={[styles.opsNum, { color: colors.success }]}>{m?.totalDeliveredUnits ?? 0}</Text>
-              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.deliveredUnits}</Text>
-            </View>
-            <View style={styles.opsCell}>
-              <Text style={[styles.opsNum, { color: colors.danger }]}>{m?.totalReturnedUnits ?? 0}</Text>
-              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.returnedUnits}</Text>
-            </View>
-            <View style={styles.opsCell}>
-              <Text style={[styles.opsNum, { color: colors.warning }]}>{m?.returnQcHoldQty ?? 0}</Text>
-              <Text style={[styles.opsLabel, { color: colors.muted }]}>{t.returnQcHold}</Text>
-            </View>
-          </View>
-
-          {/* Quick Actions */}
-          <View style={styles.quickRow}>
-            {canEditWorkspace && (
-              <>
-                <Pressable
-                  onPress={onOpenDispatch}
-                  style={[styles.quickBtn, { backgroundColor: colors.primary }]}
-                >
-                  <PackageCheck size={16} color="#FFFFFF" />
-                  <Text style={styles.quickBtnPrimaryText}>{t.quickDispatch}</Text>
-                </Pressable>
-                <Pressable
-                  onPress={onOpenReturn}
-                  style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
-                >
-                  <RotateCcw size={16} color={colors.warning} />
-                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
-                    {t.quickReturn}
-                  </Text>
-                </Pressable>
-              </>
-            )}
-            <Pressable
-              onPress={handleOpenGst}
-              style={[styles.quickBtn, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
-            >
-              <FileSpreadsheet size={16} color={colors.success} />
-              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
-                {t.gstSummary}
-              </Text>
-            </Pressable>
-          </View>
-
-          {/* Platform Scorecard */}
-          <View style={[styles.sectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>{t.platformScorecard}</Text>
-            {(overview?.platformPerformance || []).length === 0 ? (
-              <Text style={{ color: colors.muted, fontSize: 12 }}>{t.noData}</Text>
+            {/* Card 4: Simple vs Detailed */}
+            {dashboardViewMode === 'simple' ? (
+              <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.ordersReturns}</Text>
+                <Text style={[styles.kpiVal, { color: colors.text }]}>
+                  {m?.totalDispatchedUnits || 0} pcs
+                </Text>
+                <Text style={[styles.kpiSub, { color: colors.muted }]}>
+                  Del: {m?.totalDeliveredUnits || 0} · Ret: {m?.totalReturnedUnits || 0} · QC: {m?.returnQcHoldQty || 0}
+                </Text>
+              </View>
             ) : (
-              overview?.platformPerformance.map((p) => {
-                const accent = getPlatformAccent(p.platform);
+              <Pressable
+                onPress={() => onNavigateFinance({ tab: 'gst' })}
+                style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <Text style={[styles.kpiLabel, { color: colors.muted }]}>{t.gstTaxSummary}</Text>
+                <Text style={[styles.kpiVal, { color: colors.primary }]}>
+                  {formatINR((m?.totalGstCollected || 0) - (m?.totalGstItc || 0))}
+                </Text>
+                <Text style={[styles.kpiSub, { color: colors.muted }]}>
+                  Out {formatINR(m?.totalGstCollected)} · ITC {formatINR(m?.totalGstItc)} · TDS {formatINR(m?.totalTdsDeducted)}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+
+          {/* Low Stock & Action Alerts Card */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.cardHeader}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>{t.lowStockAlerts}</Text>
+              <AlertTriangle size={16} color={colors.warning} />
+            </View>
+            <View style={styles.alertRow}>
+              <Pressable
+                onPress={() => onNavigateInventory()}
+                style={[styles.alertPill, { backgroundColor: colors.dangerSoft }]}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>
+                  {(alerts?.lowStockProducts || 0) + (alerts?.lowStockPackaging || 0)}
+                </Text>
+                <Text style={{ color: colors.text, fontSize: 10, fontWeight: '600' }}>
+                  Low SKU/Pkg
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={onNavigateReturns}
+                style={[styles.alertPill, { backgroundColor: colors.warningSoft }]}
+              >
+                <Text style={{ color: colors.warning, fontWeight: '800', fontSize: 13 }}>
+                  {alerts?.returnQcHoldQty ?? m?.returnQcHoldQty ?? 0}
+                </Text>
+                <Text style={{ color: colors.text, fontSize: 10, fontWeight: '600' }}>
+                  Return QC
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onNavigateFinance({ tab: 'settlements' })}
+                style={[styles.alertPill, { backgroundColor: colors.infoSoft }]}
+              >
+                <Text style={{ color: colors.info, fontWeight: '800', fontSize: 13 }}>
+                  {alerts?.unsettledDeliveredCount ?? m?.unsettledDeliveredCount ?? 0}
+                </Text>
+                <Text style={{ color: colors.text, fontSize: 10, fontWeight: '600' }}>
+                  Unsettled
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Marketplace Summary / Platform Comparison */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>{t.marketplaceSummary}</Text>
+            {(overview?.platformPerformance || []).length === 0 ? (
+              <Text style={{ color: colors.muted, fontSize: 12 }}>
+                Dispatch daily orders to view Meesho, Flipkart, Amazon & Offline comparison.
+              </Text>
+            ) : (
+              (overview?.platformPerformance || []).map((plat) => {
+                const badge = getPlatformAccent(plat.platform);
                 return (
-                  <View key={p.platform} style={[styles.listRow, { borderTopColor: colors.border }]}>
-                    <View style={[styles.platformTag, { backgroundColor: accent.bg }]}>
-                      <Text style={{ color: accent.fg, fontSize: 11, fontWeight: '800' }}>
-                        {p.platform.slice(0, 2).toUpperCase()}
+                  <View
+                    key={plat.platform}
+                    style={[styles.platRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
+                  >
+                    <View style={styles.platTop}>
+                      <View style={[styles.platBadge, { backgroundColor: badge.bg }]}>
+                        <Text style={{ color: badge.fg, fontSize: 11, fontWeight: '800' }}>
+                          {plat.platform}
+                        </Text>
+                      </View>
+                      <Text
+                        style={{
+                          color: plat.netProfit >= 0 ? colors.success : colors.danger,
+                          fontSize: 14,
+                          fontWeight: '800',
+                        }}
+                      >
+                        {formatINR(plat.netProfit)}
                       </Text>
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
-                        {p.platform}
-                      </Text>
-                      <Text style={{ color: colors.muted, fontSize: 11 }}>
-                        {p.dispatchedUnits} disp · {p.returnRatePct.toFixed(1)}% ret · Bank{' '}
-                        {formatINR(p.bankReceived)}
-                      </Text>
-                    </View>
-                    <Text
-                      style={{
-                        color: p.netProfit >= 0 ? colors.success : colors.danger,
-                        fontWeight: '700',
-                        fontSize: 13,
-                      }}
-                    >
-                      {formatINR(p.netProfit)}
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>
+                      Dispatched: {plat.dispatchedUnits} · Del: {plat.deliveredUnits} · Ret: {plat.returnUnits} ({plat.returnRatePct}%)
                     </Text>
+                    {dashboardViewMode === 'detailed' && (
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        Garment Cost: {formatINR(plat.garmentCostUsed)} · Pkg: {formatINR(plat.totalPackagingCost)} · Bank: {formatINR(plat.bankReceived)}
+                      </Text>
+                    )}
                   </View>
                 );
               })
             )}
           </View>
 
-          {/* Top Garments */}
-          <View style={[styles.sectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>{t.topProducts}</Text>
-            {(overview?.productPerformance || []).slice(0, 5).map((prod) => (
-              <View key={prod.productId} style={[styles.listRow, { borderTopColor: colors.border }]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
-                    {prod.title}
-                  </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>
-                    {prod.dispatchedUnits} pcs · {prod.returnRatePct.toFixed(1)}% ret · Rev{' '}
-                    {formatINR(prod.totalRevenue)}
-                  </Text>
-                </View>
-                <Text
-                  style={{
-                    color: prod.estimatedProfit >= 0 ? colors.success : colors.danger,
-                    fontWeight: '700',
-                    fontSize: 13,
-                  }}
-                >
-                  {formatINR(prod.estimatedProfit)}
-                </Text>
+          {/* 14-Day Profit Trend Bar Chart */}
+          {trend.length > 0 && (
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.cardHeader}>
+                <Text style={[styles.cardTitle, { color: colors.text }]}>14-Day Performance</Text>
+                <TrendingUp size={16} color={colors.primary} />
               </View>
-            ))}
-          </View>
-        </>
-      )}
+              <View style={styles.chartWrap}>
+                {trend.map((pt) => {
+                  const val = pt.profit ?? pt.netProfit ?? pt.bankReceived ?? pt.dispatchedUnits ?? 0;
+                  const h = Math.max(8, Math.round((Math.abs(val) / maxTrendVal) * 64));
+                  const positive = val >= 0;
+                  return (
+                    <View key={pt.date} style={styles.barCol}>
+                      <View
+                        style={[
+                          styles.bar,
+                          {
+                            height: h,
+                            backgroundColor: positive ? colors.success : colors.danger,
+                          },
+                        ]}
+                      />
+                      <Text style={{ color: colors.muted, fontSize: 8 }}>
+                        {pt.date.slice(8, 10)}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
 
-      {/* GST & Tax Summary Modal */}
-      <NativeSheetModal
-        visible={gstVisible}
-        onClose={() => setGstVisible(false)}
-        title={t.gstSummary}
-        subtitle={`GSTIN: ${gstData?.gstNumber || workspaceUser?.gstNumber || 'Not Configured'}`}
-      >
-        {gstData?.availableMonths && gstData.availableMonths.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {gstData.availableMonths.map((mo) => {
-                const active = gstMonth === mo;
+          {/* Top Winning Designs vs High RTO Alert (>=20%) */}
+          {(winners.length > 0 || highRto.length > 0) && (
+            <View style={styles.twoCol}>
+              <View style={[styles.halfCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.cardTitle, { color: colors.success, fontSize: 13 }]}>
+                  {t.topWinningDesigns}
+                </Text>
+                {winners.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>No winners yet</Text>
+                ) : (
+                  winners.map((w) => (
+                    <View key={w.productId} style={styles.miniRow}>
+                      <Text style={{ color: colors.text, fontSize: 11, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+                        {w.title}
+                      </Text>
+                      <Text style={{ color: colors.success, fontSize: 11, fontWeight: '800' }}>
+                        {formatINR(w.estimatedProfit)}
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              <View style={[styles.halfCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.cardTitle, { color: colors.danger, fontSize: 13 }]}>
+                  {t.highRtoAlert}
+                </Text>
+                {highRto.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>All SKUs below 20% RTO</Text>
+                ) : (
+                  highRto.map((r) => (
+                    <View key={r.productId} style={styles.miniRow}>
+                      <Text style={{ color: colors.text, fontSize: 11, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+                        {r.title}
+                      </Text>
+                      <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '800' }}>
+                        {r.returnRatePct}%
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* CSV Export Suite */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>CSV Reports & Tally Export</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {(['orders', 'inventory', 'packaging', 'expenses', 'settlements'] as const).map((type) => (
+                <Pressable
+                  key={type}
+                  onPress={() => handleExport(type)}
+                  style={[styles.exportChip, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
+                >
+                  <Download size={13} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                    {type.toUpperCase()}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+
+          {/* Listing Price & Margin Calculator */}
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.cardHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                <Calculator size={17} color={colors.primary} />
+                <Text style={[styles.cardTitle, { color: colors.text }]}>{t.profitCalculator}</Text>
+              </View>
+              {calcPlatform === 'Meesho' && (
+                <Pressable
+                  onPress={() => setStrategyOpen(true)}
+                  style={[styles.strategyChip, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
+                >
+                  <Sparkles size={13} color={colors.primary} />
+                  <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                    Studio & Ladder
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+
+            {/* Platform Switcher */}
+            <View style={styles.chipRow}>
+              {(['Meesho', 'Flipkart', 'Amazon'] as const).map((plat) => {
+                const active = calcPlatform === plat;
                 return (
                   <Pressable
-                    key={mo}
-                    onPress={() => {
-                      setGstMonth(mo);
-                      loadGst(mo);
-                    }}
+                    key={plat}
+                    onPress={() => selectCalcPlatform(plat)}
                     style={[
-                      styles.monthChip,
+                      styles.chip,
                       {
                         backgroundColor: active ? colors.primary : colors.cardAlt,
                         borderColor: active ? colors.primary : colors.border,
                       },
                     ]}
                   >
-                    <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '600' }}>
-                      {formatMonthLabel(mo)}
+                    <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '700' }}>
+                      {plat}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
-          </ScrollView>
-        )}
 
-        {gstLoading || !gstData ? (
-          <ActivityIndicator color={colors.primary} style={{ marginVertical: 20 }} />
-        ) : (
-          <View style={{ gap: 12 }}>
-            <View style={styles.kpiGrid}>
-              <View style={[styles.kpiCard, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>Taxable Sales</Text>
-                <Text style={[styles.kpiVal, { color: colors.text }]}>
-                  {formatINR(gstData.summary.taxableSales)}
-                </Text>
+            {/* Pick Product/Variant Preset */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              <Pressable
+                onPress={() => selectVariantPreset('custom')}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: calcVariantKey === 'custom' ? colors.primarySoft : colors.cardAlt,
+                    borderColor: calcVariantKey === 'custom' ? colors.primary : colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: colors.text, fontSize: 11, fontWeight: '600' }}>Custom SKU</Text>
+              </Pressable>
+              {products.slice(0, 8).map((prod) => {
+                const v = prod.variants[0];
+                if (!v) return null;
+                const key = `${prod._id}:${v._id}`;
+                const active = calcVariantKey === key;
+                return (
+                  <Pressable
+                    key={key}
+                    onPress={() => selectVariantPreset(key)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? colors.primarySoft : colors.cardAlt,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 11, fontWeight: '600' }}>
+                      {prod.title} ({formatINR(v.costPrice)})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <View style={styles.inputGrid}>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>Garment Cost (₹)</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={baseCostInput}
+                  onChangeText={setBaseCostInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
               </View>
-              <View style={[styles.kpiCard, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.muted }]}>Output GST</Text>
-                <Text style={[styles.kpiVal, { color: colors.text }]}>
-                  {formatINR(gstData.summary.outputGst)}
-                </Text>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>Tag/Press (₹)</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={extraTagInput}
+                  onChangeText={setExtraTagInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
               </View>
-              <View style={[styles.kpiCard, { backgroundColor: colors.successSoft, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.success }]}>Input GST (ITC)</Text>
-                <Text style={[styles.kpiVal, { color: colors.success }]}>
-                  {formatINR(gstData.summary.inputGstItc)}
-                </Text>
-              </View>
-              <View style={[styles.kpiCard, { backgroundColor: colors.primarySoft, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.primary }]}>Net GST Payable</Text>
-                <Text style={[styles.kpiVal, { color: colors.primary }]}>
-                  {formatINR(gstData.summary.netGstPayable)}
-                </Text>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>Packing (₹)</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={packCostInput}
+                  onChangeText={setPackCostInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
               </View>
             </View>
 
-            {gstData.hsnBreakdown.map((h) => (
-              <View
-                key={`${h.hsnCode}-${h.gstPct}`}
-                style={[styles.hsnRow, { backgroundColor: colors.cardAlt, borderColor: colors.border }]}
-              >
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
-                  HSN {h.hsnCode} ({h.gstPct}%) · {h.units} pcs
+            <View style={styles.inputGrid}>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>Target Margin %</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={targetMarginInput}
+                  onChangeText={setTargetMarginInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>RTO %</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={rtoPctInput}
+                  onChangeText={setRtoPctInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+              <View style={styles.inputCol}>
+                <Text style={[styles.inpLabel, { color: colors.muted }]}>DTO %</Text>
+                <TextInput
+                  keyboardType="numeric"
+                  value={dtoPctInput}
+                  onChangeText={setDtoPctInput}
+                  style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                />
+              </View>
+            </View>
+
+            {calcPlatform === 'Meesho' ? (
+              <View style={{ gap: 8 }}>
+                <View style={styles.switchRow}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600', flex: 1 }}>
+                    Deduct Shipping from Payout? (Off = Meesho Buyer Pays)
+                  </Text>
+                  <Switch value={shipDeducted} onValueChange={setShipDeducted} />
+                </View>
+
+                <View style={styles.chipRow}>
+                  {(['0-250g', '250-500g', '500g-1kg'] as const).map((slab) => (
+                    <Pressable
+                      key={slab}
+                      onPress={() => setWeightSlab(slab)}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: weightSlab === slab ? colors.primarySoft : colors.cardAlt,
+                          borderColor: weightSlab === slab ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>{slab}</Text>
+                    </Pressable>
+                  ))}
+                  {(['tight', 'loose'] as const).map((im) => (
+                    <Pressable
+                      key={im}
+                      onPress={() => setImageMode(im)}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: imageMode === im ? colors.primarySoft : colors.cardAlt,
+                          borderColor: imageMode === im ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                        {im === 'tight' ? 'Tight Fit' : 'Loose Crop'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : (
+              <View style={styles.inputGrid}>
+                <View style={styles.inputCol}>
+                  <Text style={[styles.inpLabel, { color: colors.muted }]}>Comm %</Text>
+                  <TextInput
+                    keyboardType="numeric"
+                    value={commissionPctInput}
+                    onChangeText={setCommissionPctInput}
+                    style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                </View>
+                <View style={styles.inputCol}>
+                  <Text style={[styles.inpLabel, { color: colors.muted }]}>Closing (₹)</Text>
+                  <TextInput
+                    keyboardType="numeric"
+                    value={closingFeeInput}
+                    onChangeText={setClosingFeeInput}
+                    style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                </View>
+                <View style={styles.inputCol}>
+                  <Text style={[styles.inpLabel, { color: colors.muted }]}>Ship (₹)</Text>
+                  <TextInput
+                    keyboardType="numeric"
+                    value={fixedShipFeeInput}
+                    onChangeText={setFixedShipFeeInput}
+                    style={[styles.inp, { backgroundColor: colors.cardAlt, color: colors.text, borderColor: colors.border }]}
+                  />
+                </View>
+              </View>
+            )}
+
+            {/* Calculator Output */}
+            <View style={[styles.calcOut, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>
+                  Recommended Listing Price
                 </Text>
-                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
-                  CGST {formatINR(h.cgst)} + SGST {formatINR(h.sgst)}
+                <Text style={{ color: colors.primary, fontSize: 22, fontWeight: '800' }}>
+                  {formatINR(calcResult.recommendedPrice)}
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>
+                  Break-even: {formatINR(calcResult.breakEvenPrice)} · Avg Return Buffer: {formatINR(calcResult.avgReturnLoss)}/order
                 </Text>
               </View>
-            ))}
-
-            <Text style={[styles.sectionTitle, { color: colors.text, fontSize: 13 }]}>
-              Share CSV Reports
-            </Text>
-            <View style={styles.kpiGrid}>
-              {(['orders', 'products', 'expenses', 'settlements'] as const).map((csvType) => (
-                <Pressable
-                  key={csvType}
-                  onPress={() => handleExportCsv(csvType)}
-                  style={[styles.csvBtn, { borderColor: colors.border, backgroundColor: colors.cardAlt }]}
-                >
-                  <Download size={14} color={colors.primary} />
-                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '600', textTransform: 'capitalize' }}>
-                    {csvType} CSV
-                  </Text>
-                </Pressable>
-              ))}
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>Est. Payout</Text>
+                <Text style={{ color: colors.text, fontSize: 15, fontWeight: '800' }}>
+                  {formatINR(calcResult.netPayout)}
+                </Text>
+                <Text style={{ color: colors.success, fontSize: 12, fontWeight: '800' }}>
+                  Net: +{formatINR(calcResult.netProfit)} ({calcResult.netMarginPct}%)
+                </Text>
+              </View>
             </View>
           </View>
-        )}
-      </NativeSheetModal>
+        </>
+      )}
 
-      {/* Switch Shop Modal */}
-      <NativeSheetModal
-        visible={shopVisible}
-        onClose={() => setShopVisible(false)}
-        title={t.switchShop}
-        subtitle="Switch between your primary shop and partner workspaces"
-      >
-        <Pressable
-          onPress={() => {
-            switchWorkspace(null);
-            setShopVisible(false);
-          }}
-          style={[
-            styles.shopRow,
-            {
-              backgroundColor: !activeWorkspaceId ? colors.primarySoft : colors.cardAlt,
-              borderColor: !activeWorkspaceId ? colors.primary : colors.border,
-            },
-          ]}
-        >
-          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>My Primary Shop</Text>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>Owner</Text>
-        </Pressable>
-        {sharedWorkspaces.map((ws) => {
-          const active = activeWorkspaceId === ws.ownerId;
-          return (
-            <Pressable
-              key={ws.ownerId}
-              onPress={() => {
-                switchWorkspace(ws.ownerId);
-                setShopVisible(false);
-              }}
-              style={[
-                styles.shopRow,
-                {
-                  backgroundColor: active ? colors.primarySoft : colors.cardAlt,
-                  borderColor: active ? colors.primary : colors.border,
-                },
-              ]}
-            >
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
-                {ws.businessName || ws.ownerName || ws.email}
-              </Text>
-              <Text style={{ color: colors.muted, fontSize: 12 }}>Role: {ws.role}</Text>
-            </Pressable>
-          );
-        })}
-      </NativeSheetModal>
+      <MeeshoStrategyModal
+        visible={strategyOpen}
+        onClose={() => setStrategyOpen(false)}
+        calc={strategySnap}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 14, paddingBottom: 30, gap: 12 },
-  hero: {
-    borderRadius: 22,
-    padding: 16,
-    gap: 14,
+  container: { padding: 14, paddingBottom: 32, gap: 12 },
+  controlsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  modeSwitch: { flexDirection: 'row', padding: 3, borderRadius: 12, borderWidth: 1 },
+  modeBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9 },
+  periodRow: { flexDirection: 'row', padding: 3, borderRadius: 12, borderWidth: 1, gap: 2 },
+  periodBtn: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8 },
+  quickRow: { flexDirection: 'row', gap: 8 },
+  quickBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
   },
-  heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
-  heroBrand: { color: '#C7D2FE', fontSize: 10, fontWeight: '700', letterSpacing: 1 },
-  heroTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 2 },
-  heroActions: { flexDirection: 'row', gap: 6 },
-  heroChip: {
+  quickBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  quickBtnTextDark: { fontSize: 12, fontWeight: '700' },
+  card: { padding: 14, borderRadius: 18, borderWidth: 1, gap: 10 },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
+  checkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  kpiCard: { width: '48.5%', padding: 13, borderRadius: 16, borderWidth: 1, gap: 4 },
+  kpiLabel: { fontSize: 11, fontWeight: '700' },
+  kpiVal: { fontSize: 19, fontWeight: '800' },
+  kpiSub: { fontSize: 10, fontWeight: '600' },
+  alertRow: { flexDirection: 'row', gap: 8 },
+  alertPill: { flex: 1, padding: 10, borderRadius: 12, alignItems: 'center', gap: 2 },
+  platRow: { padding: 11, borderRadius: 12, borderWidth: 1, gap: 4 },
+  platTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  platBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
+  chartWrap: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    height: 82,
+    paddingTop: 8,
+  },
+  barCol: { alignItems: 'center', gap: 4, flex: 1 },
+  bar: { width: 8, borderRadius: 4 },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  halfCard: { flex: 1, padding: 12, borderRadius: 16, borderWidth: 1, gap: 8 },
+  miniRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 },
+  exportChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-  },
-  heroChipText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  heroStats: { flexDirection: 'row', alignItems: 'center' },
-  heroStatLabel: { color: '#E0E7FF', fontSize: 11, fontWeight: '600' },
-  heroBigNum: { color: '#FFFFFF', fontSize: 28, fontWeight: '800', marginTop: 2 },
-  heroSub: { color: '#E0E7FF', fontSize: 11, marginTop: 4 },
-  periodBar: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    gap: 4,
-  },
-  periodBtn: {
-    flex: 1,
-    minHeight: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  kpiGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  kpiCard: {
-    width: '48.4%',
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 13,
-    gap: 4,
-  },
-  kpiHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  kpiLabel: { fontSize: 11, fontWeight: '600' },
-  kpiVal: { fontSize: 19, fontWeight: '800', marginTop: 2 },
-  kpiSub: { fontSize: 11 },
-  opsStrip: {
-    flexDirection: 'row',
-    borderRadius: 16,
-    borderWidth: 1,
-    paddingVertical: 12,
-  },
-  opsCell: { flex: 1, alignItems: 'center', gap: 2 },
-  opsNum: { fontSize: 18, fontWeight: '800' },
-  opsLabel: { fontSize: 10, fontWeight: '600' },
-  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  quickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 13,
-    minHeight: 42,
-    borderRadius: 12,
-  },
-  quickBtnPrimaryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  sectionCard: {
-    borderRadius: 18,
-    borderWidth: 1,
-    padding: 14,
-    gap: 10,
-  },
-  sectionTitle: { fontSize: 15, fontWeight: '700' },
-  listRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-  },
-  platformTag: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  monthChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
   },
-  hsnRow: {
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  csvBtn: {
-    width: '48.4%',
+  strategyChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    minHeight: 42,
-    borderRadius: 12,
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
     borderWidth: 1,
   },
-  shopRow: {
-    padding: 14,
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 1 },
+  inputGrid: { flexDirection: 'row', gap: 8 },
+  inputCol: { flex: 1 },
+  inpLabel: { fontSize: 10, fontWeight: '700', marginBottom: 4 },
+  inp: { height: 40, borderRadius: 10, borderWidth: 1, paddingHorizontal: 10, fontSize: 13, fontWeight: '700' },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  calcOut: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
     borderRadius: 14,
     borderWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    gap: 10,
   },
 });

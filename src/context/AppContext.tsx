@@ -2,10 +2,13 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { useColorScheme } from 'react-native';
 import {
   apiRequest,
+  getStoredDashboardView,
   getStoredLanguage,
   getStoredThemePref,
   getToken,
   getWorkspaceId,
+  registerWorkspaceRevokedHandler,
+  setStoredDashboardView,
   setStoredLanguage,
   setStoredThemePref,
   setToken as saveToken,
@@ -13,7 +16,13 @@ import {
 } from '../api/client';
 import { TRANSLATIONS, type Translations } from '../i18n/translations';
 import { DARK_COLORS, LIGHT_COLORS, type ThemeColors } from '../theme/colors';
-import type { AuthResponse, LanguageCode, SharedWorkspace, UserProfile } from '../types/api';
+import type {
+  AuthResponse,
+  LanguageCode,
+  SharedWorkspace,
+  UserProfile,
+  WorkspaceRole,
+} from '../types/api';
 
 interface ToastState {
   message: string;
@@ -25,7 +34,7 @@ interface AppContextValue {
   authLoading: boolean;
   user: UserProfile | null;
   workspaceUser: UserProfile | null;
-  workspaceRole: string;
+  workspaceRole: WorkspaceRole;
   canEditWorkspace: boolean;
   sharedWorkspaces: SharedWorkspace[];
   activeWorkspaceId: string | null;
@@ -34,6 +43,8 @@ interface AppContextValue {
   toggleTheme: () => void;
   language: LanguageCode;
   setLanguage: (lang: LanguageCode) => void;
+  dashboardViewMode: 'simple' | 'detailed';
+  setDashboardViewMode: (mode: 'simple' | 'detailed') => void;
   t: Translations;
   toast: ToastState | null;
   showToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
@@ -53,13 +64,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [workspaceUser, setWorkspaceUser] = useState<UserProfile | null>(null);
-  const [workspaceRole, setWorkspaceRole] = useState<string>('owner');
+  const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole>('owner');
   const [canEditWorkspace, setCanEditWorkspace] = useState<boolean>(true);
   const [sharedWorkspaces, setSharedWorkspaces] = useState<SharedWorkspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
 
   const [themeOverride, setThemeOverride] = useState<'light' | 'dark' | null>(null);
   const [language, setLanguageState] = useState<LanguageCode>('en');
+  const [dashboardViewMode, setDashboardViewModeState] = useState<'simple' | 'detailed'>('simple');
   const [toast, setToast] = useState<ToastState | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -87,20 +99,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void setStoredLanguage(lang);
   }, []);
 
+  const setDashboardViewMode = useCallback((mode: 'simple' | 'detailed') => {
+    setDashboardViewModeState(mode);
+    void setStoredDashboardView(mode);
+  }, []);
+
   const triggerGlobalRefresh = useCallback(() => {
     setRefreshSignal((s) => s + 1);
   }, []);
 
   const applyAuthPayload = useCallback((data: Omit<AuthResponse, 'token'>) => {
+    const role: WorkspaceRole =
+      data.workspaceRole === 'partner-read' || data.workspaceRole === 'partner-edit'
+        ? data.workspaceRole
+        : 'owner';
     setUser(data.user);
     setWorkspaceUser(data.workspaceUser || data.user);
-    setWorkspaceRole(data.workspaceRole || 'owner');
-    setCanEditWorkspace(data.canEditWorkspace ?? true);
+    setWorkspaceRole(role);
+    setCanEditWorkspace(role !== 'partner-read' && (data.canEditWorkspace ?? true));
     setSharedWorkspaces(data.sharedWorkspaces || []);
   }, []);
 
   const applyAuthResponse = useCallback(
     async (res: AuthResponse) => {
+      await saveWorkspaceId(null);
+      setActiveWorkspaceId(null);
       await saveToken(res.token);
       setTokenState(res.token);
       applyAuthPayload(res);
@@ -137,23 +160,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveWorkspaceId(null);
     setUser(null);
     setWorkspaceUser(null);
+    setWorkspaceRole('owner');
+    setCanEditWorkspace(true);
     setSharedWorkspaces([]);
   }, []);
 
   useEffect(() => {
+    registerWorkspaceRevokedHandler(() => {
+      setActiveWorkspaceId(null);
+      void refreshMe().catch(() => undefined);
+      triggerGlobalRefresh();
+      showToast('Partner access was revoked. Switched back to your own shop.', 'info');
+    });
+    return () => registerWorkspaceRevokedHandler(null);
+  }, [refreshMe, showToast, triggerGlobalRefresh]);
+
+  useEffect(() => {
     let active = true;
     (async () => {
-      const [storedToken, storedWs, storedTheme, storedLang] = await Promise.all([
+      const [storedToken, storedWs, storedTheme, storedLang, storedView] = await Promise.all([
         getToken(),
         getWorkspaceId(),
         getStoredThemePref(),
         getStoredLanguage(),
+        getStoredDashboardView(),
       ]);
       if (!active) return;
       if (storedTheme) setThemeOverride(storedTheme);
       if (storedLang && storedLang in TRANSLATIONS) {
         setLanguageState(storedLang as LanguageCode);
       }
+      setDashboardViewModeState(storedView);
       setActiveWorkspaceId(storedWs);
 
       if (!storedToken) {
@@ -201,6 +238,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         language,
         setLanguage,
+        dashboardViewMode,
+        setDashboardViewMode,
         t: TRANSLATIONS[language],
         toast,
         showToast,
